@@ -627,9 +627,9 @@ dependencies = [
 
 [[package]]
 name = "etcds"
-version = "0.25.0"
+version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8423c0ac5f159b48f7f028576b0ed08898016677dd2bc2dacc0450cd81c6087a"
+checksum = "e1337d14b6ef9141bc14860105c0da55472573aeac63717c935209f8396ef229"
 dependencies = [
  "clap",
  "dns-lookup",
@@ -2121,9 +2121,9 @@ dependencies = [
 
 [[package]]
 name = "schema_guard_tokio"
-version = "2.4.2"
+version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac41e5ef4324978d6c0f6384339793ece15ec6cb75e9870f3152524a09ea434a"
+checksum = "e0f08712df51681e9f8f5ec8815055c809f463b17a8ab0b035f503de1193f00e"
 dependencies = [
  "lazy_static",
  "regex",
