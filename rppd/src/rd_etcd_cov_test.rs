@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage tests for rd_etcd.rs: a queue watched on the embedded etcd of a node with its
 //! own throwaway PostgreSQL, its messages consumed, acknowledged and renamed.
 
@@ -89,7 +90,7 @@ fn queue_fn(id: i32, table: &str) -> RpFn {
         breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
         max_attempts: 0, notify_q: None, dlq: None,
         max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-        test_level: None, test_timestamp: None }
+        test_level: None, test_timestamp: None, runtime: "CPython".into() }
 }
 
 /// [etcd] A queue on a node that does not consume (rppd-spare) is not watched

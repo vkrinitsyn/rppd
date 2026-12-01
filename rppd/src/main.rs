@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*%LPH%*/
 #![allow(warnings, unused, dead_code)]
 extern crate core;
@@ -6,6 +7,7 @@ extern crate slog;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+mod banner;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -43,6 +45,8 @@ fn main() -> ExitCode {
 #[cfg(not(feature = "lib-embedded"))]
 #[tokio::main(flavor = "multi_thread", worker_threads = 10)]
 async fn main() -> ExitCode {
+    // [banner] DBinvent's, on a console run only
+    banner::show("rppd");
     // [i18n] the messages' language: LC_ALL, LC_MESSAGES or LANG, as ytserv and ytctl take
     // theirs (src/i18n.rs); inside ytserv rppd follows the node's (its set_lang). The
     // embedded etcd's in the same one: it reads LANG alone
@@ -50,6 +54,7 @@ async fn main() -> ExitCode {
     let log = logger(true);
 
     let app_name = rppde::tr!("main.name");
+    // @claude add banenr like in sge
     info!(log, "{} {}", app_name, env!("CARGO_PKG_VERSION"));
     info!(log, "{}", rppde::tr!("main.about"));
 

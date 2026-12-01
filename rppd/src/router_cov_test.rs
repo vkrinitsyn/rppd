@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage tests for router.rs: a call goes to the instance its database header names.
 
 #![cfg(feature = "etcd-embeded")]

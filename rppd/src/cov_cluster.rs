@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 // [coverage] One throwaway PostgreSQL and one rppd node on it, for the tests that need a
 // running cluster. Included (include!) by each cov test file, so its items are local to
 // that module. The embedded etcd listens on its default peer port, so the tests that use
@@ -104,6 +105,12 @@ async fn cov_node(name: &str) -> Option<CovNode> {
     let cluster = crate::rd_config::RppdNodeCluster::init(c, log, None).await.expect("cluster");
     #[cfg(not(feature = "tracer"))]
     let cluster = crate::rd_config::RppdNodeCluster::init(c, log).await.expect("cluster");
+    // registered first, as a node is before it takes an event: a test that ran ahead of it kept
+    // state under node id 0, and the rest under the node's own (two breaker rows for one)
+    for _ in 0..100 {
+        if cluster.node_id.load(std::sync::atomic::Ordering::Relaxed) > 0 { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     Some(CovNode { cluster, _pg: pg, _lock: lock })
 }
 

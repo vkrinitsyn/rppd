@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage tests for rd_monitor.rs: the monitor's pass over a node with its own
 //! throwaway PostgreSQL, the stats it keeps, and taking over as master.
 

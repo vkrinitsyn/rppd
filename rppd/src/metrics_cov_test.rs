@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage tests for metrics.rs: the instruments built on a meter and the recorders the
 //! node calls, against the global (no-op) meter.
 

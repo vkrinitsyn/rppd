@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [otel] rppd's side of a pipeline trace (yt-pgxt resilience.md phase 4): a pp's
 //! call is a span in the trace of the event that fired it - the committing cluster
 //! transaction's, when the host's `on_commit_python` handed it on with its

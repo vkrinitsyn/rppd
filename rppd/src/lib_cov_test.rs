@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage of the embedder's API: the schema entry points, serve, the master and consume switches,
 //! stop and the peer call's database tag, against a throwaway PostgreSQL and an embedded-etcd node.
 #![cfg(feature = "etcd-embeded")]

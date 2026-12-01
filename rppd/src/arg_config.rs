@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*%LPH%*/
 #![allow(unused_imports)]
 
@@ -387,6 +388,7 @@ impl RppdConfig {
     }
 
     /// ClickHouse endpoint as a DSN `clickhouse_connect` accepts, scheme added when absent.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))] // [monty] CH: the runtimes' client
     pub(crate) fn ch_url(&self) -> Option<String> {
         self.ch_url.as_ref().map(|v| if v.contains("://") { v.clone() } else { format!("http://{}", v) })
     }

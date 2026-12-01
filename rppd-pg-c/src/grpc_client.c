@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*
  * grpc_client.c - gRPC Client Implementation using libcurl HTTP/2
  *

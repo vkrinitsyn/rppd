@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [i18n] The language of rppd's messages - errors, log lines, the command line's help, what
 //! a Python function is refused with - as etcds's and sge's are (the owner's, 2026-11-01).
 //!

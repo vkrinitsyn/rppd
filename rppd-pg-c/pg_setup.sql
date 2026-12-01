@@ -90,6 +90,16 @@ ALTER TABLE @extschema@.rppd_function
     ADD COLUMN IF NOT EXISTS test_level int,
     ADD COLUMN IF NOT EXISTS test_timestamp timestamptz,
     ADD COLUMN IF NOT EXISTS required_version char(1);
+-- [monty] the runtimes a host's rppd is built with, and the runtime a function runs in (rppd adds
+-- the columns itself at startup too)
+ALTER TABLE @extschema@.rppd_config
+    ADD COLUMN IF NOT EXISTS runtimes varchar(64);
+comment on column @extschema@.rppd_config.runtimes is 'The runtimes this host''s rppd is built with, comma separated: CPython, RustSandbox. Written by the host itself. A host that lacks a runtime a function asks for does not take the master role while a live host has them';
+ALTER TABLE @extschema@.rppd_function
+    ADD COLUMN IF NOT EXISTS runtime varchar(16) not null default 'CPython',
+    ADD COLUMN IF NOT EXISTS error text;
+comment on column @extschema@.rppd_function.runtime is 'The runtime the function runs in: CPython, or RustSandbox (the sandbox). The column decides; the code sees it as the environment variable RPPD_RUNTIME. Another value, or a runtime not built into the rppd that loads the row, holds the row back, the reason in error';
+comment on column @extschema@.rppd_function.error is 'Why this function was last held back or failed to install. NULL when installed';
 ALTER TABLE @extschema@.rppd_function_log
     ADD COLUMN IF NOT EXISTS test_level int;
 comment on column @extschema@.rppd_function.test_level is 'The level test(level) of the code runs at, on the master - on deploy: whenever test_timestamp is NULL, a new function or one deployed with test_timestamp = null. Only the definitions of the code run (imports, defs, classes, literal constants), never its body; 0 returned is passed, anything else failed. NULL - no test';

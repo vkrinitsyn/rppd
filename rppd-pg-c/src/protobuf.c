@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*
  * protobuf.c - Manual Protocol Buffer Encoding/Decoding
  *

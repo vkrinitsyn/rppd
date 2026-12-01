@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![allow(unused_variables, dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +18,15 @@ const SELECT_CRON_LEGACY: &str = "select id, fn_id, cron, column_name, column_va
     0 as watch_min, 0 as retry_sec, null::varchar as watch_q, null::varchar as deadline_q, 'ok'::varchar as state, \
     null::timestamptz as last_seen, null::timestamptz as since, 0 as attempt, %TEST% from %SCHEMA%.rppd_cron";
 pub type CronDTType = DateTime<Utc>;
+/// [cron] When a cron schedule fires next after `after`, in UTC. cron-parser counts in jiff's
+/// time since its 0.13; rppd keeps chrono's - converted here, to the nanosecond
+pub(crate) fn next_after(cron: &str, after: &DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+    let at = jiff::Timestamp::new(after.timestamp(), after.timestamp_subsec_nanos() as i32).map_err(|e| e.to_string())?;
+    let next = cron_parser::parse(cron, &at.to_zoned_datetime(jiff::tz::TimeZone::UTC)).map_err(|e| e.to_string())?.timestamp();
+    DateTime::from_timestamp(next.as_second(), next.subsec_nanosecond() as u32)
+        .ok_or_else(|| format!("{}: out of range", next))
+}
+
 /// the code of `cron.parse`, in every language: only such an `error_msg` is the schedule's own
 const PARSE_ERROR: &str = "RPPD-E082 ";
 
@@ -143,7 +153,7 @@ impl RppdNodeCluster {
             // does not fire every job it skipped meanwhile.
             if !self.master.load(std::sync::atomic::Ordering::Relaxed) {
                 for (id, dt) in jobs {
-                    let next = cron.crons.get(&id).and_then(|c| cron_parser::parse(c.cron.as_str(), &now).ok());
+                    let next = cron.crons.get(&id).and_then(|c| next_after(c.cron.as_str(), &now).ok());
                     cron.jobs.remove(&(dt, id));
                     if let Some(next) = next {
                         cron.jobs.insert((next, id));
@@ -178,7 +188,7 @@ impl RppdNodeCluster {
                     }
                 } else { None } {
                     cron.jobs.remove(&(dt, id));
-                    if let Ok(next) = cron_parser::parse(crontab.as_str(), &Utc::now()) {
+                    if let Ok(next) = next_after(crontab.as_str(), &Utc::now()) {
                         cron.jobs.insert((next, id));
                     }
                 }
@@ -248,7 +258,7 @@ impl CronContext {
                 continue;
             }
             let kept = was.filter(|o| !o.cadence && o.cron == c.cron).and_then(|_| due.get(&c.id).copied());
-            match kept.map_or_else(|| cron_parser::parse(c.cron.as_str(), &now), Ok) {
+            match kept.map_or_else(|| next_after(c.cron.as_str(), &now), Ok) {
                 Ok(d) => {
                     if c.error_msg.as_deref().is_some_and(|e| e.starts_with(PARSE_ERROR)) {
                         store.push((c.id, None));
@@ -313,6 +323,19 @@ mod tests {
             timeout_sec: None, started_at: None, finished_at: None, error_msg: error_msg.map(str::to_string),
             watch_min: 0, retry_sec: 0, watch_q: None, deadline_q: None, state: "ok".into(), last_seen: None,
             since: None, attempt: 0, test_level: None, cadence_rt: None }
+    }
+
+    /// [cron] cron-parser's jiff time and back: the next fire after a time in UTC, the time's
+    /// nanoseconds not lost on the way in; a schedule that is none, the parser's error
+    #[test]
+    fn the_next_fire_in_utc_through_jiff() {
+        let at = |h, m, s| Utc.with_ymd_and_hms(2026, 12, 1, h, m, s).unwrap();
+        assert_eq!(next_after("*/5 * * * *", &at(11, 2, 0)).unwrap(), at(11, 5, 0));
+        assert_eq!(next_after("0 9 * * *", &at(23, 30, 0)).unwrap(), Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(), "in UTC");
+        let just_before = at(11, 4, 59) + chrono::Duration::nanoseconds(999_999_999);
+        assert_eq!(next_after("*/5 * * * *", &just_before).unwrap(), at(11, 5, 0));
+        assert_eq!(next_after("*/5 * * * *", &at(11, 5, 0)).unwrap(), at(11, 10, 0), "after: not the time itself");
+        assert!(!next_after("not a cron", &at(11, 0, 0)).unwrap_err().is_empty());
     }
 
     fn ctx() -> CronContext {

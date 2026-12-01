@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [shaper] The dispatcher's side of the traffic shaper (shaper.rs is the pure
 //! part; yt-pgxt resilience.md, D5).
 //!

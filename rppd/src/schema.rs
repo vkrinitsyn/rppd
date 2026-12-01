@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [breaker] rppd's tables brought up to date at startup by SchemaGuard over
 //! rppd.yaml (yt-pgxt resilience.md, D4): no hand-written CREATE or ALTER.
 //!

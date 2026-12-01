@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Cadence: a watch on a pipeline process (pp) - an etcd queue that is expected
 //! to receive a message on a cadence.
 //!
@@ -151,8 +152,8 @@ pub(crate) fn emit_queue<'a>(emit: &Emit, watch_q: &'a Option<String>, deadline_
 /// When the next message is due: the end of the first full cron period after
 /// `from` - the second fire after it.
 pub(crate) fn due_after(cron: &str, from: &DateTime<Utc>) -> Result<DateTime<Utc>, String> {
-    let first = cron_parser::parse(cron, from).map_err(|e| format!("{:?}", e))?;
-    cron_parser::parse(cron, &first).map_err(|e| format!("{:?}", e))
+    let first = crate::cron::next_after(cron, from)?;
+    crate::cron::next_after(cron, &first)
 }
 
 /// One evaluation of a pp: moves its state and says what to send, if anything.

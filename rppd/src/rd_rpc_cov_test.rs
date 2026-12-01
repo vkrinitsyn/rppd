@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage tests for rd_rpc.rs and the generated gRPC code (rppd-common protogen):
 //! every message is sent over a real channel to a test server and back, and the
 //! node's own services run against a throwaway PostgreSQL and embedded etcd.

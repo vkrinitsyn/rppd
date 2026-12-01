@@ -1,3 +1,18 @@
+```
+╔════════════════════════════╗
+║   ███████╗  ███████╗   2 2 ║
+║   ██╔═══██╗ ██╔═══██╗  0 0 ║
+║   ██║   ██║ ███████╔╝  1 2 ║
+║   ██║   ██║ ██╔═══██╗  9 6 ║
+║ _ ███████╔╝ ███████╔╝  _(c)║
+║(_)╚══════╝  ╚══════╝  | |  ║
+║___  ____   _____ _ __ | |_ ║
+║| | '_ \ \ / / _ \ '_ \| __|║
+║| | | | \ V /  __/ | | | |_ ║
+║|_|_| |_|\_/ \___|_| |_|\__|║
+╚════════════════════════════╝
+```
+
 # RPPD - Rust Python Postgres Discovery
 
 [![ci](https://github.com/vkrinitsyn/rppd/actions/workflows/ci.yml/badge.svg)](https://github.com/vkrinitsyn/rppd/actions/workflows/ci.yml)
@@ -234,6 +249,24 @@ df.show()
 ```
 
 
+## Runtime: CPython or the sandbox
+
+`rppd_function.runtime` says where a function runs: `CPython` (the default - pyo3, the full
+language and pip packages) or `RustSandbox` - [Monty](https://github.com/pydantic/monty), a
+Python subset in Rust, in worker processes that reach nothing of the host but what rppd hands
+them. Either way the code reads its runtime from `os.environ['RPPD_RUNTIME']`.
+
+| Runtime | Cargo feature | What a function is handed |
+|---|---|---|
+| `CPython` | `python` (on by default) | `DB` (psycopg2), `ETCD` (etcd3), `CH` (clickhouse_connect), `DF` (ballista, `datafusion`), `SECRET` |
+| `RustSandbox` | `monty` (`monty-df` for `DF`) | the common part of the same: `DB`, `ETCD`, `CH`, `DF.sql()`, `SECRET` |
+
+A row whose runtime this rppd is not built with is not loaded; its reason goes to
+`rppd_function.error` (RPPD-E175). The sandbox needs the `monty` worker binary (crates.io
+`monty-runtime` 1.7.0) at `RPPD_MONTY_WORKER`; its limits are `RPPD_MONTY_TIMEOUT_MS`,
+`RPPD_MONTY_MEMORY_MB`, `RPPD_MONTY_WORKERS`, `RPPD_MONTY_SUSPENSIONS`, `RPPD_MONTY_OUTPUT_KB` and
+`RPPD_MONTY_RESULT_MB`. Details, and what is still open: [monty.md](monty.md).
+
 ## Test a function: `test(level)`
 
 A function's code may define `def test(level: int = 0) -> int`. An event never runs
@@ -416,6 +449,8 @@ extension, and a difference that would need something destroyed is skipped.
 There is no hand-written `CREATE` or `ALTER` in rppd.
 
 ## TODO - features and improvements 
+Planned work, by priority: [TODO.md](TODO.md) (first: what is left of the sandbox runtime, [monty.md](monty.md#open)).
+
 - Connect to multiple DB (rw/ro - replica)
 - OpenTelemetry integration
 - Python function code sign, approve and verify on call

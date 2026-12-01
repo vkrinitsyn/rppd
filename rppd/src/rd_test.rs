@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [test] A function's own `test(level)`, run on a check only, never on an event
 //! (README "Test a function"): the code's definitions run - its imports, defs, classes
 //! and literal constants - never its body, then `test(level)`. 0 returned is passed;
@@ -165,7 +166,7 @@ impl RppdNodeCluster {
         let started = Instant::now();
         // the context's connections are made synchronously (psycopg2, the clients): on a
         // thread of the runtime's own, not one of its workers
-        let ctx = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(self.new_py_context(fc)));
+        let ctx = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(self.new_context(fc)));
         let (outcome, output) = match ctx {
             Ok(mut ctx) => {
                 let f = fc.clone();
@@ -219,6 +220,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// [monty] its tests run the CPython runner on the stand-ins: the python feature's
+#[cfg(all(test, feature = "python"))]
 #[path = "rd_test_cov_test.rs"]
 mod cov_test;

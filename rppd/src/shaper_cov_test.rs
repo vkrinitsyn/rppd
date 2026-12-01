@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [coverage] a backlog is not reported when the function sets no max_backlog
 
 use super::*;

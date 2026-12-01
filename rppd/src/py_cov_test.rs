@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded")))]
 //! [coverage] a Python context made by a running node: the connections it is given, a call
 //! with its arguments and its output, a failing call, a check (test) and the close. The
@@ -45,7 +46,7 @@ fn func(id: i32, code: &str, secrets: Option<&str>, logging: bool) -> RpFn {
         breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
         max_attempts: 0, notify_q: None, dlq: None,
         max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-        test_level: None, test_timestamp: None,
+        test_level: None, test_timestamp: None, runtime: "CPython".into(),
     }
 }
 
@@ -97,6 +98,10 @@ async fn a_function_runs_with_its_arguments_and_its_output_is_kept() {
     };
     let out = ctx.invoke(&x, &fc).expect("the call runs");
     assert!(out.contains("hello 2"), "{}", out);
+    // [monty] the code sees the runtime it runs in
+    let which = func(35, "import os\nprint(os.environ.get('RPPD_RUNTIME'))\n", None, true);
+    let env_out = ctx.invoke(&RpFnLog { id: 4, fn_id: 35, ..RpFnLog::default() }, &which).expect("the call runs");
+    assert_eq!(env_out.trim(), "CPython");
     assert!(out.contains("tok"), "the function sees the secret names it lists: {}", out);
     // a call that raises fails, with its error
     let bad = func(31, "raise ValueError('boom')\n", None, false);

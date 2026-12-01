@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![forbid(unsafe_code)]
 
 /// RPPD - protibuf types and services 

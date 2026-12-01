@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [shaper] The traffic shaper of a pipeline process (pp = an rppd_function), on
 //! the node that runs it (yt-pgxt resilience.md, D5: adaptive).
 //!

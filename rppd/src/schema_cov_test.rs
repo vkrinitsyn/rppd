@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage of the startup schema pass against a throwaway PostgreSQL.
 
 use super::*;

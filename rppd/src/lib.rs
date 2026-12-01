@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 // to use this package as embeded library
 
 use std::net::SocketAddr;
@@ -22,7 +23,20 @@ pub mod rd_config;
 mod rd_fn;
 mod rd_queue;
 
+/// [monty] the CPython runtime: the `python` feature
+#[cfg(feature = "python")]
 mod py;
+/// [monty] the sandbox runtime: the `monty` feature
+#[cfg(feature = "monty")]
+mod monty_rt;
+#[cfg(feature = "monty")]
+mod monty_svc;
+#[cfg(feature = "monty-df")]
+mod monty_df;
+/// [monty] a function's runtime, as the pool holds it; a queue's line item; SECRET's policy
+mod engine;
+mod call;
+mod secret;
 
 mod rd_rpc;
 mod cron;

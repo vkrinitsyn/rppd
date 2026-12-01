@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded")))]
 //! [coverage] the dispatcher's breaker on a running node: gate, completion, retry, dead
 //! letter, the transitions' notices and rows, and the restore at startup
@@ -16,7 +17,7 @@ fn func(id: i32, fails: i32, max_attempts: i32) -> RpFn {
         breaker_fails: fails, breaker_slow_ms: 0, breaker_open_sec: 600, breaker_open_max_sec: 900,
         max_attempts, notify_q: Some("/q/notify".into()), dlq: Some("/q/dead".into()),
         max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-        test_level: None, test_timestamp: None,
+        test_level: None, test_timestamp: None, runtime: "CPython".into(),
     }
 }
 
@@ -28,6 +29,8 @@ fn ev(fc: &RpFn, error: Option<&str>, attempt: u32) -> RpFnLog {
     }
 }
 
+// [monty] its rows are CPython's: held back where the python feature is off
+#[cfg(feature = "python")]
 #[tokio::test]
 async fn the_breaker_opens_holds_notifies_stores_and_closes() {
     let Some(n) = cov_node("breaker").await else { return };

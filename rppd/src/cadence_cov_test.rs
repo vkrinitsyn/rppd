@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [coverage] the state names and the messages a cadence sends
 
 use super::*;
@@ -77,7 +78,8 @@ fn an_unparsable_cron_has_no_due_time() {
 
 /// On a running node: arrivals are kept, a late pp is watched with a message, a pp whose
 /// function is missing or not a queue is recorded as an error
-#[cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded")))]
+// [monty] its rows are CPython's: held back where the python feature is off
+#[cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded"), feature = "python"))]
 mod cluster {
     include!("cov_cluster.rs");
 
@@ -89,7 +91,7 @@ mod cluster {
             breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
             max_attempts: 0, notify_q: None, dlq: None,
             max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-            test_level: None, test_timestamp: None,
+            test_level: None, test_timestamp: None, runtime: "CPython".into(),
         }
     }
 

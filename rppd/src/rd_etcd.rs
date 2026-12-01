@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 use slog::{error, warn, Logger};
 use uuid::Uuid;
 use rppd_common::protogen::rppd::MessageRequest;
@@ -60,8 +61,10 @@ pub(crate) struct EtcdConnector {
     /// The node uuid
     client_id: Uuid,
     /// host used to bind a server or connect to existing etcd
+    #[cfg_attr(not(feature = "python"), allow(dead_code))] // [monty] the runtimes' ETCD client's
     pub(crate) host: String,
     /// port used to bind a server or connect to existing etcd
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) port: String,
 
     log: Logger,
@@ -73,6 +76,26 @@ const DEFAULT_ENDPOINT: &str = "localhost:2379";
 /// client-assigned watch id: every queue uses its own watch stream, so a fixed id is unique per stream
 #[cfg(feature = "etcd-external")]
 const EXTERNAL_WATCH_ID: i64 = 1;
+
+/// [approvals] A call of this process to its own embedded etcd. With logins on (feature `approvals`,
+/// `ETCDS_PEER_TOKEN` set) it names this node a peer and carries the cluster's token, as a peer's call
+/// does - an account's token is a client's; a call without either is refused once authentication is
+/// on (ETCD-E176), and a consumed message would stay on its queue. Otherwise the plain request.
+#[cfg(not(feature = "etcd-external"))]
+fn own<T>(message: T, node: &Uuid) -> Request<T> {
+    #[allow(unused_mut)]
+    let mut r = Request::new(message);
+    #[cfg(feature = "approvals")]
+    if let Ok(token) = std::env::var("ETCDS_PEER_TOKEN") && !token.is_empty()
+        && let (Ok(p), Ok(t)) = (tonic::metadata::MetadataValue::try_from(node.to_string().as_str()),
+            tonic::metadata::MetadataValue::try_from(token.as_str())) {
+        r.metadata_mut().insert(etcds::etcdpb::XPEER, p);
+        r.metadata_mut().insert("x-etcds-peer-token", t);
+    }
+    #[cfg(not(feature = "approvals"))]
+    let _ = node;
+    r
+}
 
 impl EtcdConnector {
 
@@ -94,6 +117,12 @@ impl EtcdConnector {
             cluster: cfg.cluster.to_string(),
             name: cfg.name.clone(),
             listen_client_urls: format!("{}:{}", cfg.bind, cfg.port),
+            // [approvals] feature `approvals`: logins are signon's accounts and a gated queue
+            // waits for its votes (etcd's approval.md) - with `ETCDS_AUTH_DB_URL` set, signon's
+            // database, and `ETCDS_PEER_TOKEN`, the secret its peers share
+            #[cfg(feature = "approvals")] auth: std::env::var("ETCDS_AUTH_DB_URL").is_ok_and(|u| !u.is_empty()),
+            #[cfg(feature = "approvals")] auth_db_url: std::env::var("ETCDS_AUTH_DB_URL").unwrap_or_default(),
+            #[cfg(feature = "approvals")] peer_token: std::env::var("ETCDS_PEER_TOKEN").unwrap_or_default(),
             ..Default::default()
         }, log.clone(),
           #[cfg(feature = "tracer")] tracer
@@ -143,9 +172,9 @@ impl EtcdConnector {
     #[cfg(not(feature = "etcd-external"))]
     pub(crate) async fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), String> {
         match &self.etcd {
-            Ok(etcd) => etcd.put(Request::new(PutRequest {
+            Ok(etcd) => etcd.put(own(PutRequest {
                 key: key.as_bytes().to_vec(), value, ..Default::default()
-            })).await.map(|_| ()).map_err(|e| e.to_string()),
+            }, &self.client_id)).await.map(|_| ()).map_err(|e| e.to_string()),
             Err(e) => Err(tr!("etcd.not_ready", err = e)),
         }
     }
@@ -164,9 +193,9 @@ impl EtcdConnector {
     #[cfg(not(feature = "etcd-external"))]
     pub(crate) async fn aks(&self, key: &String) {
         if let Ok(etcd) = &self.etcd
-            && let Err(e) = etcd.delete_range(Request::new(DeleteRangeRequest{
+            && let Err(e) = etcd.delete_range(own(DeleteRangeRequest{
                 key: key.clone().into_bytes(), ..Default::default()
-            })).await {
+            }, &self.client_id)).await {
                 error!(self.log, "{}{}", LP, tr!("etcd.cleanup", key = key, err = e));
             }
     }

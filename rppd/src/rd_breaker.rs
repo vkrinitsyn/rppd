@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [breaker] The dispatcher's side of the circuit breaker (breaker.rs is the pure
 //! state machine; yt-pgxt resilience.md, D2/D3/D6).
 //!

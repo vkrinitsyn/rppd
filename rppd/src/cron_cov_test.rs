@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [coverage] the cron jobs: the schedule of loaded rows (a cadence row is not a job, a
 //! reload keeps a cadence runtime, a bad cron is stored once), a new master term, and on a
 //! running node the reload, a due job's run and its start
@@ -64,7 +65,8 @@ fn a_bad_cron_is_stored_once_and_not_scheduled() {
 }
 
 /// On a running node: the rows loaded and scheduled, a due job's run, a start
-#[cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded")))]
+// [monty] its rows are CPython's: held back where the python feature is off
+#[cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded"), feature = "python"))]
 mod cluster {
     use super::*;
 
@@ -78,7 +80,7 @@ mod cluster {
             breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
             max_attempts: 0, notify_q: None, dlq: None,
             max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-            test_level: None, test_timestamp: None,
+            test_level: None, test_timestamp: None, runtime: "CPython".into(),
         }
     }
 

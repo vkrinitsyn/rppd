@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*
  * rppd.h - RPPD PostgreSQL Extension Header
  *

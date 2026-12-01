@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![allow(unused_variables, dead_code)]
 
 use std::sync::atomic::Ordering;

@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [i18n] The language of rppd's messages - rppd's own (rppde::i18n, its tr!) and the ones
 //! made here, in the generated gRPC code (build.rs) - as etcds's and sge's are.
 //!

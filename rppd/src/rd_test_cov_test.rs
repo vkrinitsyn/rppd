@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![cfg(feature = "etcd-embeded")]
 //! Coverage of a function's own test: the master's tick, a deploy's and a cron's test, against a
 //! throwaway PostgreSQL and an embedded-etcd cluster node.
@@ -100,12 +101,14 @@ fn func(id: i32, code: &str, level: Option<i32>, stamped: bool) -> RpFn {
         breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
         max_attempts: 0, notify_q: None, dlq: None,
         max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-        test_level: level, test_timestamp: stamped.then(chrono::Utc::now) }
+        test_level: level, test_timestamp: stamped.then(chrono::Utc::now), runtime: "CPython".into() }
 }
 
 const PASSING: &str = "def test(level):\n    return 0\n";
 const FAILING: &str = "def test(level):\n    raise ValueError('no')\n";
 
+// [monty] on the CPython stand-ins: the python feature's
+#[cfg(feature = "python")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_columns_and_runs_on_a_real_install() {
     let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
@@ -140,6 +143,8 @@ async fn test_columns_and_runs_on_a_real_install() {
     cl.test_cron(func(2, PASSING, Some(1), false), 1, cron + 1000, None).await;
 }
 
+// [monty] on the CPython stand-ins: the python feature's
+#[cfg(feature = "python")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_master_tick_runs_only_the_due_tests() {
     let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;

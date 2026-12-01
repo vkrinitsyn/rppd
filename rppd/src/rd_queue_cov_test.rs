@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage of the queue's line rules: returns, marks, picks, status and sizes.
 
 use super::*;
@@ -153,9 +154,9 @@ async fn status_reports_queue_position_progress_and_remote() {
     // in progress: saved and unsaved marks, a remote host, a remote unsaved call
     let mut p = QueueType::default();
     p.0.entry(1).or_default().insert("a".into(), VecDeque::from(vec![
-        PyCall::InProgressSaved(5, Instant::now()),
-        PyCall::RemoteSaved(3, 6),
-        PyCall::RemoteUnSaved(4, uuid::Uuid::new_v4()),
+        FnCall::InProgressSaved(5, Instant::now()),
+        FnCall::RemoteSaved(3, 6),
+        FnCall::RemoteUnSaved(4, uuid::Uuid::new_v4()),
     ]));
     let inproc = p.status(Some(status_request::FnLog::FnLogId(5))).await;
     assert!(matches!(status_of(inproc), Some(fn_status::Status::InProcSec(_))));
@@ -168,7 +169,7 @@ async fn status_reports_queue_position_progress_and_remote() {
     let mut un = QueueType::default();
     let mine = uuid::Uuid::new_v4();
     un.0.entry(1).or_default().insert("a".into(), VecDeque::from(vec![
-        PyCall::InProgressUnSaved(mine, Instant::now()),
+        FnCall::InProgressUnSaved(mine, Instant::now()),
     ]));
     let by_uuid = un.status(Some(status_request::FnLog::Uuid(mine.to_string()))).await;
     assert!(matches!(status_of(by_uuid), Some(fn_status::Status::InProcSec(_))));
@@ -177,7 +178,7 @@ async fn status_reports_queue_position_progress_and_remote() {
     // a remote unsaved one listed by uuid is not in progress
     let mut rem = QueueType::default();
     rem.0.entry(1).or_default().insert("a".into(), VecDeque::from(vec![
-        PyCall::RemoteUnSaved(2, uuid::Uuid::new_v4()),
+        FnCall::RemoteUnSaved(2, uuid::Uuid::new_v4()),
     ]));
     let r = rem.status(Some(status_request::FnLog::Uuid(uuid::Uuid::new_v4().to_string()))).await;
     assert!(matches!(r, Some(status_response::FnLog::Uuid(l)) if l.uuid.is_empty()));
@@ -187,10 +188,10 @@ async fn status_reports_queue_position_progress_and_remote() {
 fn size_counts_local_and_in_progress() {
     let mut q = QueueType::default();
     q.0.entry(1).or_default().insert("a".into(), VecDeque::from(vec![
-        PyCall::InProgressSaved(1, Instant::now()),
-        PyCall::InProgressUnSaved(uuid::Uuid::new_v4(), Instant::now()),
-        PyCall::RemoteSaved(1, 2),
-        PyCall::Local(RpFnLog::default()),
+        FnCall::InProgressSaved(1, Instant::now()),
+        FnCall::InProgressUnSaved(uuid::Uuid::new_v4(), Instant::now()),
+        FnCall::RemoteSaved(1, 2),
+        FnCall::Local(RpFnLog::default()),
     ]));
     assert_eq!(q.size(), (1, 2));
 }

@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![cfg(not(feature = "lib-embedded"))]
 //! [coverage] the argument, file and environment parsing of RppdConfig
 

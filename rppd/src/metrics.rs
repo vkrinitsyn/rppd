@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [otel] rppd's instruments (yt-pgxt resilience.md phase 3), on the meter its host
 //! hands it (`ConfigurationRequest::Meter`; embedded only, D9 - a standalone rppd
 //! has none and records nothing).

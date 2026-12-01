@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage of the node's start, its host and function reloads, prepare and execute, against a
 //! throwaway PostgreSQL and an embedded-etcd node.
 #![cfg(feature = "etcd-embeded")]
@@ -117,6 +118,8 @@ async fn a_node_that_cannot_reach_its_database_does_not_start() {
     drop(pg);
 }
 
+// [monty] its rows are CPython's: held back where the python feature is off
+#[cfg(feature = "python")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_function_merges_and_its_log_row_is_written() {
     let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
@@ -160,8 +163,236 @@ async fn a_changed_function_merges_and_its_log_row_is_written() {
     cl.stop().await;
 }
 
+/// [monty] a RustSandbox function through the node: loaded, its event queued and run in the
+/// sandbox's worker, its output and its end in rppd_function_log - as a CPython function's
+/// (RPPD_MONTY_WORKER: the worker; not there, said and passed)
+#[cfg(all(feature = "monty", not(feature = "lib-embedded")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_function_runs_through_the_node_and_its_log_is_written() {
+    if !std::env::var("RPPD_MONTY_WORKER").map(|w| std::path::Path::new(&w).exists()).unwrap_or(false) {
+        eprintln!("no Monty worker (RPPD_MONTY_WORKER): skipped");
+        return;
+    }
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    let Some(pg) = Pg::start("monty") else { return };
+    let cl = node(&pg, "rppd_mty1", free_port()).await;
+    let db = cl.db();
+    let schema = "rppd_mty1";
+    add_fn(&db, schema, 21, "import os\nprint('sandbox', os.getenv('RPPD_RUNTIME'), TABLE, ID)\n", "").await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update {}.rppd_function set runtime = 'RustSandbox', fn_logging = true where id = 21", schema)))
+        .execute(&db).await.unwrap();
+    cl.reload_fs(&None).await.expect("functions");
+    let fns = cl.check_fn(&"public.t".to_string()).await;
+    assert!(fns.contains_key(&21), "the sandbox function is loaded");
+    let pks = vec![PkColumn { column_name: "id".into(), column_type: 0, pk_value: Some(PkValue::IntValue(7)) }];
+    if let Ok(crate::rd_rpc::ScheduleResult::Some(logs)) = cl.prepare(fns.clone(), &pks, DbAction::Insert, &None, "").await {
+        for l in logs {
+            cl.queueing(l, false).await;
+        }
+    }
+    let mut out: Option<String> = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        out = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+            "select output from {}.rppd_function_log where fn_id = 21 and took_ms is not null", schema)))
+            .fetch_optional(&db).await.unwrap().flatten();
+        if out.is_some() { break; }
+    }
+    let out = out.expect("its call ran to its end, its output kept");
+    assert!(out.contains("sandbox RustSandbox public.t 7"), "{}", out);
+    assert!(cl.exec.read().await.iter().any(|m| m.try_lock().map(|e| e.runtime() == crate::engine::Runtime::RustSandbox).unwrap_or(false)),
+        "its context back in the pool, a sandbox one");
+    cl.stop().await;
+}
+
+/// [monty] DB and ETCD in the sandbox, through the node: psycopg2's and etcd3's common part on
+/// the node's own database and etcd - what a call commits stays, what it does not is rolled back
+#[cfg(all(feature = "monty", not(feature = "lib-embedded")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_function_uses_db_and_etcd_as_psycopg2_and_etcd3() {
+    if !std::env::var("RPPD_MONTY_WORKER").map(|w| std::path::Path::new(&w).exists()).unwrap_or(false) {
+        eprintln!("no Monty worker (RPPD_MONTY_WORKER): skipped");
+        return;
+    }
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    let Some(pg) = Pg::start("montysvc") else { return };
+    let cl = node(&pg, "rppd_mty2", free_port()).await;
+    // the node's server on its own port, its embedded etcd with it (lib_cov_test's way)
+    let port = cl.cfg.read().await.port;
+    cl.cfg.write().await.bind = format!("127.0.0.1:{}", port);
+    cl.serve().await.expect("the node's server, its embedded etcd with it");
+    let db = cl.db();
+    sqlx::query("create table public.kept (id int, name text, data jsonb, raw bytea, amount numeric)").execute(&db).await.unwrap();
+    let code = "cur = DB.cursor()\n\
+cur.execute('insert into public.kept values (%s, %s, %s, %s, %s)', (1, \"O'Brien\", '{\"k\": [1, 2]}', b'\\x01', 2.5))\n\
+print('inserted', cur.rowcount)\n\
+DB.commit()\n\
+cur.execute('insert into public.kept (id) values (%s)', (2,))\n\
+cur.execute('select id, name, data, raw, amount from public.kept where id in %s order by id', ((1, 2),))\n\
+print('rows', cur.rowcount, [d[0] for d in cur.description])\n\
+print('one', cur.fetchone())\n\
+print('rest', cur.fetchall())\n\
+ETCD.put('/mty/a', 'va')\n\
+ETCD.put('/mty/b', b'vb')\n\
+print('get', ETCD.get('/mty/a')[0], ETCD.get('/mty/none')[0])\n\
+print('prefix', sorted(v for v, _ in ETCD.get_prefix('/mty/')))\n\
+lease = ETCD.lease(30)\n\
+ETCD.put('/mty/leased', 'x', lease=lease)\n\
+print('lease', lease.id > 0)\n\
+print('deleted', ETCD.delete('/mty/a'), ETCD.delete_prefix('/mty/'))\n\
+try:\n    ETCD.put('/mty/x', 'v', lease=12345)\nexcept PermissionError as e:\n    print('foreign lease refused')\n";
+    let settings = crate::monty_rt::Settings::from_env();
+    let pool = crate::monty_rt::new_pool(&settings).await.expect("workers");
+    let (host, port) = { let e = cl.etcd.read().await; (e.host.clone(), e.port.clone()) };
+    let ctx = crate::monty_rt::MontyContext::new(std::sync::Arc::new(pool), settings,
+        crate::monty_svc::Services { db: Some(db.clone()), db_url: None, etcd: Some((host, port)), ch_url: None, df_url: None });
+    let mut fc = RpFn { id: 60, code: code.into(), checksum: String::new(), schema_table: "public.kept".into(), topic: String::new(),
+        queue: true, cleanup_logs_min: 0, priority: 1, fn_logging: true, verbose_debug: false, secret_names: None,
+        breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900, max_attempts: 0,
+        notify_q: None, dlq: None, max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1,
+        max_backlog: 0, test_level: None, test_timestamp: None, runtime: "RustSandbox".into() };
+    let out = ctx.run(&fc, crate::monty_rt::inputs(&RpFnLog::default(), &fc), &fc.code.clone()).await.expect("runs");
+    assert!(out.contains("inserted 1"), "{}", out);
+    assert!(out.contains("rows 2 ['id', 'name', 'data', 'raw', 'amount']"), "{}", out);
+    assert!(out.contains("one (1, \"O'Brien\", {'k': [1, 2]}, b'\\x01', Decimal('2.5'))"), "{}", out);
+    assert!(out.contains("rest [(2, None, None, None, None)]"), "{}", out);
+    assert!(out.contains("get b'va' None"), "{}", out);
+    assert!(out.contains("prefix [b'va', b'vb']"), "{}", out);
+    assert!(out.contains("lease True"), "{}", out);
+    assert!(out.contains("deleted True 2"), "{}", out);
+    assert!(out.contains("foreign lease refused"), "a lease of another client's: {}", out);
+    // committed: row 1 stays; not committed: row 2 rolled back at the call's end
+    let ids: Vec<i32> = sqlx::query_scalar("select id from public.kept order by id").fetch_all(&db).await.unwrap();
+    assert_eq!(ids, vec![1]);
+    // a test sees DB too, and what it leaves is rolled back
+    fc.code = "def test(level):\n    c = DB.cursor()\n    c.execute('insert into public.kept (id) values (3)')\n    c.execute('select count(*) from public.kept')\n    return c.fetchone()[0] - 2\n".into();
+    let mut ctx = ctx;
+    let (r, _) = tokio::task::block_in_place(|| ctx.test(&fc, 0));
+    assert_eq!(r, Ok(()), "the test saw its own insert");
+    let n: i64 = sqlx::query_scalar("select count(*) from public.kept").fetch_one(&db).await.unwrap();
+    assert_eq!(n, 1, "the test's insert rolled back");
+    cl.stop().await;
+}
+
+/// [monty] [review] DB's bounds in the sandbox: its own pool, reset on release (what a call SET
+/// is gone for the next); no COMMIT of its own; a result too big refused; a statement past the
+/// call's time stopped
+#[cfg(all(feature = "monty", not(feature = "lib-embedded")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_functions_db_is_its_own_and_bounded() {
+    if !std::env::var("RPPD_MONTY_WORKER").map(|w| std::path::Path::new(&w).exists()).unwrap_or(false) {
+        eprintln!("no Monty worker (RPPD_MONTY_WORKER): skipped");
+        return;
+    }
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    let Some(pg) = Pg::start("montybound") else { return };
+    let cl = node(&pg, "rppd_mty3", free_port()).await;
+    let url = cl.cfg.read().await.db_url();
+    let mut settings = crate::monty_rt::Settings::from_env();
+    settings.timeout = Duration::from_millis(1500);
+    settings.result_mb = 1;
+    let pool = crate::monty_rt::new_pool(&settings).await.expect("workers");
+    // one connection: the next call surely takes the one the last gave back
+    let db = crate::monty_svc::sandbox_db(&url, 1).expect("the sandbox's pool");
+    let ctx = crate::monty_rt::MontyContext::new(std::sync::Arc::new(pool), settings,
+        crate::monty_svc::Services { db: Some(db), db_url: Some(url.clone()), etcd: None, ch_url: None, df_url: None });
+    let run = |code: &str| {
+        let fc = RpFn { id: 61, code: code.into(), checksum: String::new(), schema_table: "public.t".into(), topic: String::new(),
+            queue: true, cleanup_logs_min: 0, priority: 1, fn_logging: true, verbose_debug: false, secret_names: None,
+            breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900, max_attempts: 0,
+            notify_q: None, dlq: None, max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1,
+            max_backlog: 0, test_level: None, test_timestamp: None, runtime: "RustSandbox".into() };
+        let ctx = &ctx;
+        async move { ctx.run(&fc, crate::monty_rt::inputs(&RpFnLog::default(), &fc), &fc.code.clone()).await }
+    };
+    run("c = DB.cursor()\nc.execute('set search_path = nowhere')\nDB.commit()\n").await.expect("runs");
+    let out = run("c = DB.cursor()\nc.execute('show search_path')\nprint(c.fetchone()[0])\n").await.expect("runs");
+    assert!(!out.contains("nowhere"), "reset before the next call took it: {}", out);
+    let e = run("c = DB.cursor()\nc.execute('insert into rppd_mty3.rppd_config (host) values (%s); COMMIT', ('x',))\n").await.unwrap_err();
+    assert!(e.contains("RPPD-E194") && e.contains("COMMIT"), "{}", e);
+    let e = run("c = DB.cursor()\nc.execute('select repeat(%s, 1000) from generate_series(1, 5000)', ('x',))\n").await.unwrap_err();
+    assert!(e.contains("RPPD-E193"), "a result past the cap: {}", e);
+    let e = run("c = DB.cursor()\nc.execute('select pg_sleep(5)')\n").await.unwrap_err();
+    assert!(e.contains("RPPD-E192") || e.contains("TimeoutError"), "stopped at the call's time: {}", e);
+    // and the pool serves the next call after it
+    assert!(run("c = DB.cursor()\nc.execute('select 1')\nprint(c.fetchone())\n").await.expect("runs").contains("(1,)"));
+    // [review] a call keeps its connection past a commit, as psycopg2: what it SET stays for the call
+    let out = run("c = DB.cursor()\nc.execute('set search_path = kept, public')\nDB.commit()\nc.execute('show search_path')\nprint(c.fetchone()[0])\n").await.expect("runs");
+    assert!(out.contains("kept"), "kept past the commit, within the call: {}", out);
+    // [review] a role SET and committed is gone for the next call too
+    run("c = DB.cursor()\nc.execute('set role pg_monitor')\nDB.commit()\n").await.expect("runs");
+    let out = run("c = DB.cursor()\nc.execute('select current_user')\nprint(c.fetchone()[0])\n").await.expect("runs");
+    assert!(!out.contains("pg_monitor"), "the role reset: {}", out);
+    // [review] one deadline for all of a call's host calls: two waits of 1 s past a 1.5 s call
+    let e = run("c = DB.cursor()\nc.execute('select pg_sleep(1)')\nc.execute('select pg_sleep(1)')\n").await.unwrap_err();
+    assert!(e.contains("RPPD-E192"), "the second ran past the call's time: {}", e);
+    cl.stop().await;
+}
+
+/// [monty] a row whose runtime is not built here, or is no runtime at all, is held back: not
+/// loaded, its reason in rppd_function.error; set to CPython it loads, and the reason goes
+#[cfg(not(feature = "lib-embedded"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_of_a_runtime_not_here_is_held_back_with_its_reason() {
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    let Some(pg) = Pg::start("runtime") else { return };
+    let cl = node(&pg, "rppd_rt1", free_port()).await;
+    let db = cl.db();
+    let schema = "rppd_rt1";
+    add_fn(&db, schema, 1, "def f():\n    return 1\n", "").await;
+    add_fn(&db, schema, 2, "def g():\n    return 2\n", "").await;
+    add_fn(&db, schema, 3, "def h():\n    return 3\n", "").await;
+    let set = |id: i32, runtime: &str| format!("update {}.rppd_function set runtime = '{}' where id = {}", schema, runtime, id);
+    sqlx::query(sqlx::AssertSqlSafe(set(2, "RustSandbox"))).execute(&db).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(set(3, "Lua"))).execute(&db).await.unwrap();
+    cl.reload_fs(&None).await.expect("functions");
+    let error = |id: i32| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!("select error from {}.rppd_function where id = {}", schema, id)))
+                .fetch_one(&db).await.unwrap()
+        }
+    };
+    {
+        let fns = cl.fns.read().await;
+        assert_eq!(fns.contains_key(&1), cfg!(feature = "python"), "CPython runs where the python feature is");
+        assert_eq!(fns.contains_key(&2), cfg!(feature = "monty"), "the sandbox where the monty feature is");
+        assert!(!fns.contains_key(&3), "no such runtime: held back everywhere");
+    }
+    if cfg!(feature = "monty") {
+        assert_eq!(error(2).await, None, "loaded: no reason");
+    } else {
+        assert!(error(2).await.unwrap_or_default().starts_with("RPPD-E175"), "the sandbox is not built in");
+    }
+    assert!(error(3).await.unwrap_or_default().starts_with("RPPD-E176"), "no such runtime");
+    // a deploy's own reason is never cleared by rppd
+    sqlx::query(sqlx::AssertSqlSafe(format!("update {}.rppd_function set error = 'the deploy: schema 3.1 missing' where id = 1", schema)))
+        .execute(&db).await.unwrap();
+    // set to CPython, the held-back row loads where CPython is built, and rppd's reason goes
+    sqlx::query(sqlx::AssertSqlSafe(set(2, "CPython"))).execute(&db).await.unwrap();
+    cl.reload_fs(&None).await.expect("functions");
+    if cfg!(feature = "python") {
+        assert!(cl.fns.read().await.contains_key(&2));
+        assert_eq!(error(2).await, None, "its held-back reason cleared");
+    }
+    // held back or loaded, a deploy's reason is the deploy's: never overwritten, never cleared
+    assert_eq!(error(1).await.as_deref(), Some("the deploy: schema 3.1 missing"), "not rppd's to write or clear");
+    // one writer, the master: a node that is not writes no reason (nodes of different builds
+    // would flip it through the table's trigger)
+    cl.master.store(false, Ordering::Relaxed);
+    sqlx::query(sqlx::AssertSqlSafe(set(2, "Lua"))).execute(&db).await.unwrap();
+    cl.reload_fs(&None).await.expect("functions");
+    assert!(!cl.fns.read().await.contains_key(&2), "held back here all the same");
+    assert!(!error(2).await.unwrap_or_default().starts_with("RPPD-E176"), "but its reason is the master's to write");
+    cl.master.store(true, Ordering::Relaxed);
+    cl.stop().await;
+}
+
 // standalone mode only: a node built into its host (lib-embedded) neither registers in the
 // roster nor takes its master role from the database
+// [monty] its rows are CPython's: held back where the python feature is off
+#[cfg(feature = "python")]
 #[cfg(not(feature = "lib-embedded"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_loads_its_hosts_and_functions_and_runs_one() {
@@ -214,6 +445,8 @@ async fn a_node_loads_its_hosts_and_functions_and_runs_one() {
     cl.stop().await;
 }
 
+// [monty] on the CPython stand-ins: the python feature's
+#[cfg(feature = "python")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_function_with_a_breaker_and_a_shaper_holds_its_events() {
     let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
@@ -243,6 +476,8 @@ async fn a_function_with_a_breaker_and_a_shaper_holds_its_events() {
     cl.stop().await;
 }
 
+// [monty] on the CPython stand-ins: the python feature's
+#[cfg(feature = "python")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_events_run_on_the_python_stand_ins_and_their_logs_are_written() {
     let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;

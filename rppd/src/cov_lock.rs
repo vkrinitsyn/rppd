@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! The one lock every test that starts an embedded etcd takes for its whole run: the etcd's peer
 //! port is fixed, so two clusters in one test binary would collide.
 
@@ -22,6 +23,7 @@ pub(crate) fn env_write() -> std::sync::RwLockWriteGuard<'static, ()> {
 /// Stand-in `psycopg2` and `etcd3` modules in `sys.modules`, once per process: the drivers are not
 /// installed where the tests run, and a call made here never reaches a server. py.rs calls only
 /// `cursor`, `rollback` and `close` on the database connection, and `close` on the etcd client.
+#[cfg(feature = "python")]
 pub(crate) fn install_py_stand_ins() {
     use pyo3::ffi::c_str;
     use pyo3::prelude::*;

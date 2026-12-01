@@ -1,20 +1,24 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*%LPH%*/
 
 #![allow(unused_variables)]
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+#[cfg(feature = "python")]
 use std::ffi::CString;
 use std::time::Instant;
 
 use chrono::Utc;
+#[cfg(feature = "python")]
 use pyo3::PyErr;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyTypeError;
 use slog::{error, Logger};
 use sqlx::{Pool, Postgres};
 use uuid::Uuid;
 use rppd_common::protogen::rppc::{db_event_request, pk_column, DbEventRequest, PkColumn};
-use crate::py::PyCall;
+use crate::call::FnCall;
 use crate::rd_config::{RppdNodeCluster, TopicType};
 use crate::LP;
 
@@ -27,7 +31,7 @@ pub(crate) const SELECT_FN: &str = "select id, code, checksum, schema_table, top
 
 /// (column, its value where the table lacks it): [skv] secret_names; [breaker] the
 /// breaker's settings, off by default; [test] no test
-pub(crate) const OPTIONAL_FN_COLUMNS: [(&str, &str); 16] = [
+pub(crate) const OPTIONAL_FN_COLUMNS: [(&str, &str); 17] = [
     ("secret_names", "null::text"),
     ("breaker_fails", "0"),
     ("breaker_slow_ms", "0"),
@@ -42,6 +46,8 @@ pub(crate) const OPTIONAL_FN_COLUMNS: [(&str, &str); 16] = [
     ("rate_per_sec", "0"),
     ("burst", "1"),
     ("max_backlog", "0"),
+    // [monty] the runtime: an install without the column runs every function as before, on CPython
+    ("runtime", "'CPython'::varchar"),
     ("test_level", "null::int"),
     ("test_timestamp", "null::timestamptz"),
 ];
@@ -79,6 +85,7 @@ pub struct RpFn {
     /// queue priority
     pub(crate) priority: i32,
     pub(crate) fn_logging: bool,
+    #[cfg_attr(not(feature = "python"), allow(dead_code))] // [monty] read by err_msg, a runtime's
     pub(crate) verbose_debug: bool,
     /// [skv] the secret store's names this function may open as `SECRET`,
     /// separated by commas or whitespace (py.rs)
@@ -111,6 +118,9 @@ pub struct RpFn {
     /// [test] when test(level) last ran on deploy; None with a level: due at once - a new
     /// function, or one deployed with test_timestamp = null
     pub(crate) test_timestamp: Option<chrono::DateTime<Utc>>,
+    /// [monty] the runtime it runs in: CPython or RustSandbox (engine.rs Runtime); another, or one
+    /// not built into this rppd, holds the row back (reload_fs)
+    pub(crate) runtime: String,
     // env json, -- TODO reserved for future usage: db pool (read only)/config python param name prefix (mapping)
     // sign json -- TODO reserved for future usage: approve sign, required RSA private key on startup config
 
@@ -389,6 +399,8 @@ impl RpFn {
         // [test] its row's own: test_timestamp NULL is a deploy, its test due
         self.test_level = f.test_level;
         self.test_timestamp = f.test_timestamp;
+        // [monty] reload_fs held a row of a runtime not here back before it got here
+        self.runtime = f.runtime;
         if code_changed {
             // [breaker] the operator's fix: an open breaker probes it at once
             cluster.breaker_code_changed(self);
@@ -405,7 +417,9 @@ impl RpFn {
     }
 
     #[inline]
-    pub(crate) fn err_msg(&self, err: PyErr, log: &RpFnLog) -> String {
+    /// [monty] `err`: whatever the runtime raised, as text
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) fn err_msg(&self, err: impl std::fmt::Display, log: &RpFnLog) -> String {
         let mut input = String::new();
         match &log.trig_value {
             None => { input = "".to_string(); }
@@ -425,6 +439,7 @@ impl RpFn {
     }
 
     #[inline]
+    #[cfg(feature = "python")]
     pub(crate) fn code(&self) -> Result<CString, PyErr> {
         CString::new(self.code.as_str())
             .map_err(|e| PyErr::new::<PyTypeError, _>(tr!("fn.read_code", id = self.id, err = e)))
@@ -520,9 +535,9 @@ impl RpFnLog {
     }
 
     #[inline]
-    pub(crate) fn into_line(self) -> VecDeque<PyCall> {
+    pub(crate) fn into_line(self) -> VecDeque<FnCall> {
         let mut line = VecDeque::new();
-        line.push_front(PyCall::Local(self));
+        line.push_front(FnCall::Local(self));
         line
     }
 
@@ -597,7 +612,7 @@ mod tests {
             breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
             max_attempts: 0, notify_q: None, dlq: None,
             max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-            test_level: level, test_timestamp: stamped.then(chrono::Utc::now) };
+            test_level: level, test_timestamp: stamped.then(chrono::Utc::now), runtime: "CPython".into() };
         assert_eq!(super::test_due(&f(Some(2), false)), Some(2), "test_timestamp NULL: at once");
         assert_eq!(super::test_due(&f(Some(0), false)), Some(0), "level 0 is a level");
         assert_eq!(super::test_due(&f(Some(1), true)), None, "run, and not deployed since");

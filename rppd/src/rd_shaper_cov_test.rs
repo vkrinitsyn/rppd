@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![cfg(all(feature = "etcd-embeded", not(feature = "lib-embedded")))]
 //! [coverage] the dispatcher's shaper on a running node: the gate parks what may not start,
 //! a backlog is reported, a slot given back is undone, the rate cap wakes later
@@ -15,7 +16,7 @@ fn func(id: i32, max_parallel: i32, rate_per_sec: i32, max_backlog: i32) -> RpFn
         breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
         max_attempts: 0, notify_q: Some("/q/notify".into()), dlq: None,
         max_parallel, min_parallel: 1, target_ms: 0, rate_per_sec, burst: 1, max_backlog,
-        test_level: None, test_timestamp: None,
+        test_level: None, test_timestamp: None, runtime: "CPython".into(),
     }
 }
 

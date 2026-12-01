@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [coverage] the states as text, the back-off of a restored breaker, and every transition's message
 
 use super::*;

@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 /*%LPH%*/
 #![allow(unused_imports)]
 
@@ -26,7 +27,7 @@ use rppd_common::protogen::rppd::rppd_node_client::RppdNodeClient;
 use rppd_common::protogen::rppd::rppd_node_server::RppdNode;
 use crate::arg_config::*;
 use crate::cron::CronContext;
-use crate::py::PyContext;
+use crate::engine::Engine;
 use crate::rd_etcd::EtcdConnector;
 use crate::rd_fn::*;
 use crate::rd_monitor::ClusterStat;
@@ -217,7 +218,13 @@ pub struct RppdNodeCluster {
     pub(crate) fn_id: Arc<RwLock<HashMap<TopicType, BTreeSet<RpFnId>>>>,
 
     /// max is max_concurrent
-    pub(crate) exec: Arc<RwLock<VecDeque<Mutex<PyContext>>>>,
+    pub(crate) exec: Arc<RwLock<VecDeque<Mutex<Engine>>>>,
+    /// [monty] the node's sandbox workers, made at its first RustSandbox call (engine.rs)
+    #[cfg(feature = "monty")]
+    pub(crate) monty: Arc<tokio::sync::OnceCell<Arc<monty_pool::Pool>>>,
+    /// [monty] the sandbox's own database pool, reset on release (monty_svc.rs sandbox_db)
+    #[cfg(feature = "monty")]
+    pub(crate) monty_db: Arc<tokio::sync::OnceCell<sqlx::Pool<sqlx::Postgres>>>,
 
     /// currently executing queues per topic as generated name. None value means the RpFnLog is in progress as a queue set
     pub(crate) queue: Arc<RwLock<QueueType>>,
@@ -337,8 +344,8 @@ impl RppdNodeCluster {
             ConfigurationRequest::Config(cfg) => {
                 *self.cfg.write().await = cfg;
             }
-            ConfigurationRequest::Secrets(o) => crate::py::set_secret_opener(o),
-            ConfigurationRequest::SecretCheck(c) => crate::py::set_secret_checker(c),
+            ConfigurationRequest::Secrets(o) => crate::secret::set_secret_opener(o),
+            ConfigurationRequest::SecretCheck(c) => crate::secret::set_secret_checker(c),
         }
         Ok(())
     }
@@ -445,7 +452,17 @@ impl RppdNodeCluster {
         let r = r.fetch_all(&self.db()).await
             .map_err(|e| tr!("cfg.load_fns", sql = sql, err = e))?;
         let mut loaded = BTreeSet::new();
+        // [monty] rows whose runtime is unknown or not built here: held back, the reason in `error`
+        let mut held = Vec::new();
+        let mut runs = Vec::new();
         for f in r {
+            if let Some(why) = crate::engine::held_back(&f) {
+                warn!(self.log, "{}{}", LP, why);
+                self.fns.write().await.remove(&f.id);
+                held.push((f.id, why));
+                continue;
+            }
+            runs.push(f.id);
             loaded.insert(RpFnId::fromf(&f));
             let mut map = self.fns.write().await;
             match map.get_mut(&f.id) {
@@ -480,6 +497,11 @@ impl RppdNodeCluster {
                 }
             }
         }
+        // [monty] one writer of the reasons, the master: nodes of different builds sharing the
+        // table would each write their own view, and its trigger would flip it between them
+        if has.contains("error") && self.master.load(Ordering::Relaxed) {
+            self.held_back_errors(&schema, &held, &runs).await;
+        }
         // [own-tables] one row's load keeps the other functions
         if reloads_all(x) {
             self.fns.write().await.retain(|k, _v| loaded.contains(&RpFnId { id: *k, ..RpFnId::default() }));
@@ -489,6 +511,29 @@ impl RppdNodeCluster {
         Ok(())
     }
 
+
+    /// [monty] `rppd_function.error` for the rows this load held back (their reason), and cleared for
+    /// the rows it loaded that were held back before - only a held-back reason of rppd's own
+    /// (RPPD-E175, RPPD-E176): a deploy's reason is never overwritten nor cleared. Written only
+    /// when it changes: the row's own trigger brings it back to this load, which then writes
+    /// nothing. The master's alone (reload_fs).
+    async fn held_back_errors(&self, schema: &str, held: &[(i32, String)], runs: &[i32]) {
+        for (id, why) in held {
+            if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "update {}.rppd_function set error = $2 where id = $1 and error is distinct from $2 \
+                 and (error is null or error like 'RPPD-E175 %' or error like 'RPPD-E176 %')", schema)))
+                .bind(id).bind(why).execute(&self.db()).await {
+                error!(self.log, "{}{}", LP, tr!("cfg.load_fns", sql = "rppd_function.error", err = e));
+            }
+        }
+        if !runs.is_empty() {
+            if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "update {}.rppd_function set error = null where id = any($1) and (error like 'RPPD-E175 %' or error like 'RPPD-E176 %')", schema)))
+                .bind(runs).execute(&self.db()).await {
+                error!(self.log, "{}{}", LP, tr!("cfg.load_fns", sql = "rppd_function.error", err = e));
+            }
+        }
+    }
 
     /// init
     pub async fn init(
@@ -599,6 +644,10 @@ impl RppdNodeCluster {
             fn_tt: Arc::new(Default::default()),
             fn_id: Arc::new(Default::default()),
             exec: Arc::new(Default::default()),
+            #[cfg(feature = "monty")]
+            monty: Arc::new(tokio::sync::OnceCell::new()),
+            #[cfg(feature = "monty")]
+            monty_db: Arc::new(tokio::sync::OnceCell::new()),
             cron: Arc::new(RwLock::new(CronContext {
                 crons: BTreeMap::new(),
                 jobs: Default::default(),
@@ -846,6 +895,12 @@ impl RppdNodeCluster {
 
         #[cfg(not(feature = "lib-embedded"))]
         {
+            // [monty] no master role for a node that lacks a runtime its functions need, while a
+            // live peer has them (rd_monitor.rs master_defers)
+            let master = master && match self.master_defers().await {
+                Some(why) => { info!(self.log, "{}{}", LP, why); false }
+                None => true,
+            };
             if insert {
                 info!(self.log, "{}{}", LP, if master { tr!("cfg.register_master", host = host, name = name) } else { tr!("cfg.register", host = host, name = name) });
                 let sql = INSERT_HOST
@@ -862,6 +917,7 @@ impl RppdNodeCluster {
                 info!(self.log, "{}{}", LP, tr!("cfg.registered", host = host));
             }
             let id = self.node_id.load(Ordering::Relaxed);
+            self.write_runtimes(id).await;
 
             if !insert && master {
                 info!(self.log, "{}{}", LP, tr!("cfg.mark_master", host = host, name = name));
@@ -965,6 +1021,14 @@ impl RppdNodeCluster {
         }
 
         let max_con_cfg = self.max_db_connections.load(Ordering::Relaxed);
+        // [monty] removed, or held back by its runtime since it was queued: the call's log row says
+        // so, not the node's log alone - written with no lock of the functions held
+        if !self.fns.read().await.contains_key(&f.fn_id) {
+            let e = tr!("cfg.no_fn", id = f.fn_id);
+            error!(self.log, "{}{}", LP, e);
+            f.update_err(e, self.db(), &schema, &self.log).await;
+            return;
+        }
         match self.fns.read().await.get(&f.fn_id) {
             None => {
                 error!(self.log, "{}{}", LP, tr!("cfg.no_fn", id = f.fn_id));
@@ -982,7 +1046,9 @@ impl RppdNodeCluster {
                 };
                 let started = Instant::now();
 
-                let mut c = self.exec.write().await.pop_back();
+                // [monty] a context of this function's own runtime
+                let rt = crate::engine::Runtime::of(&fc.runtime).unwrap_or(crate::engine::Runtime::CPython);
+                let mut c = self.pop_context(rt).await;
                 if c.is_none() {
                     // No free context. Retire the ones that aged out BEFORE
                     // refusing: `max_context` counts contexts that exist, and the
@@ -991,7 +1057,7 @@ impl RppdNodeCluster {
                     // it reached max_db_connections every event re-queued forever
                     // and the node stopped executing anything until a restart.
                     if self.reap_contexts().await > 0 {
-                        c = self.exec.write().await.pop_back();
+                        c = self.pop_context(rt).await;
                     }
                 }
                 if c.is_none() && max_con_cfg <= self.max_context.load(Ordering::Relaxed) {
@@ -1004,8 +1070,9 @@ impl RppdNodeCluster {
                 }
                 let p = match c {
                     None => {
-                        let p = match self.new_py_context(fc).await
-                            .map_err(|e| tr!("cfg.connect_py", url = &db_url, err = e)) {
+                        // CPython's failure is a connection's (E028); a build with no runtime says so itself (E175)
+                        let p = match self.new_context(fc).await
+                            .map_err(|e| if cfg!(feature = "python") { tr!("cfg.connect_py", url = &db_url, err = e) } else { e }) {
                             Ok(p) => p,
                             Err(e) => {
                                 self.breaker_undo(fc.id); // [breaker] not run after all
@@ -1185,7 +1252,7 @@ mod tests {
             breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900,
             max_attempts: 0, notify_q: None, dlq: None,
             max_parallel: 0, min_parallel: 1, target_ms: 0, rate_per_sec: 0, burst: 1, max_backlog: 0,
-            test_level: None, test_timestamp: None }
+            test_level: None, test_timestamp: None, runtime: "CPython".into() }
     }
 
     /// the maps reload_fs builds: table -> topics, topic -> functions, id -> function

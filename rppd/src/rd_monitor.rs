@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![allow(unused_imports)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,9 +298,56 @@ impl RppdNodeCluster {
     }
 
 
+    /// [monty] Why this node leaves the master role to a peer: its functions ask for a runtime
+    /// this build lacks, and a live peer has every one of them (engine.rs defer_to). Calls run on
+    /// the master. None: it may take the role - also when no live peer has them all
+    #[cfg(not(feature = "lib-embedded"))]
+    pub(crate) async fn master_defers(&self) -> Option<String> {
+        let (schema, table) = { let cfg = self.cfg.read().await; (cfg.schema.clone(), cfg.table.clone()) };
+        let db = self.db();
+        if !crate::rd_test::table_columns(&db, &schema, "rppd_function").await.unwrap_or_default().contains("runtime")
+            || !crate::rd_test::table_columns(&db, &schema, &table).await.unwrap_or_default().contains("runtimes") {
+            return None;
+        }
+        let needed: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select distinct runtime from {}.rppd_function", schema)))
+            .fetch_all(&db).await.ok()?;
+        let missing: Vec<&str> = needed.iter().filter_map(|r| crate::engine::Runtime::of(r))
+            .filter(|r| !r.built()).map(|r| r.name()).collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let me = self.node_id.load(Ordering::Relaxed);
+        let rows: Vec<(i32, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select id, runtimes from {}.{} where id <> $1", schema, table))).bind(me).fetch_all(&db).await.ok()?;
+        let live = self.node_connections.read().await;
+        let peers: Vec<(i32, Option<String>, bool)> = rows.into_iter()
+            .map(|(id, r)| (id, r, live.get(&id).map(|c| c.is_ok()).unwrap_or(false))).collect();
+        crate::engine::defer_to(&missing, &peers).map(|id| tr!("monitor.defer", id = id, runtimes = missing.join(", ")))
+    }
+
+    /// [monty] this node's runtimes in its rppd_config row - written only when they changed: the
+    /// table's trigger tells every node of a write
+    #[cfg(not(feature = "lib-embedded"))]
+    pub(crate) async fn write_runtimes(&self, id: i32) {
+        let (schema, table) = { let cfg = self.cfg.read().await; (cfg.schema.clone(), cfg.table.clone()) };
+        if !crate::rd_test::table_columns(&self.db(), &schema, &table).await.unwrap_or_default().contains("runtimes") {
+            return;
+        }
+        if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "update {}.{} set runtimes = $1 where id = $2 and runtimes is distinct from $1", schema, table)))
+            .bind(crate::engine::runtimes_here()).bind(id).execute(&self.db()).await {
+            error!(self.log, "{}{}", LP, tr!("monitor.mark", err = e));
+        }
+    }
+
     #[cfg(not(feature = "lib-embedded"))]
     #[inline]
     pub(crate) async fn become_master(&self, prev_db_master: Option<i32>) {
+        // [monty] not a node that lacks a runtime its functions need, while a live peer has them
+        if let Some(why) = self.master_defers().await {
+            info!(self.log, "{}{}", LP, why);
+            return;
+        }
         let (schema, table) = { let cfg = self.cfg.read().await;
             (cfg.schema.clone(), cfg.table.clone())
         };

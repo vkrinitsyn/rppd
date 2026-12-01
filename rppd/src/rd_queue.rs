@@ -1,12 +1,13 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Instant;
 use rppd_common::protogen::rppc::{fn_status, status_request, status_response, FnStatus, StatusFnsResponse};
-use crate::py::PyCall;
+use crate::call::FnCall;
 use crate::rd_config::TopicDef;
 use crate::rd_fn::{RpFnId, RpFnLog};
 
 #[derive(Default, Debug, Clone)]
-pub(crate) struct QueueType(BTreeMap<i32, HashMap<TopicDef, VecDeque<PyCall>>>);
+pub(crate) struct QueueType(BTreeMap<i32, HashMap<TopicDef, VecDeque<FnCall>>>);
 
 impl QueueType {
     /// return back to the queue previously taken. uuid not set for topic event returning back
@@ -20,7 +21,7 @@ impl QueueType {
                     // call must be InProgress with uuid match
                     if let Some(x) = line.pop_back() {
                         match x {
-                            PyCall::InProgressSaved(_id, _t) => {
+                            FnCall::InProgressSaved(_id, _t) => {
                                 // if &u != uid {
                                 // taken more than one events to execute from the same queue
                                 // } // else <- this is an expected only path!
@@ -29,7 +30,7 @@ impl QueueType {
                                 line.push_back(x);
                             }
                         }
-                        line.push_back(PyCall::Local(l));
+                        line.push_back(FnCall::Local(l));
                         return;
                     }
                 }
@@ -54,7 +55,7 @@ impl QueueType {
     /// behind it from ever running.
     pub(crate) fn unmark(&mut self, priority: i32, id: i64, topic: TopicDef) {
         let Some(line) = self.0.get_mut(&priority).and_then(|q| q.get_mut(&topic)) else { return };
-        if let Some(i) = line.iter().rposition(|c| matches!(c, PyCall::InProgressSaved(m, _) if *m == id)) {
+        if let Some(i) = line.iter().rposition(|c| matches!(c, FnCall::InProgressSaved(m, _) if *m == id)) {
             line.remove(i);
         }
     }
@@ -78,9 +79,9 @@ impl QueueType {
                     }
                     Some(line) => {
                         if push_back {
-                            line.push_back(PyCall::Local(l));
+                            line.push_back(FnCall::Local(l));
                         } else {
-                            line.push_front(PyCall::Local(l));
+                            line.push_front(FnCall::Local(l));
                         }
                     }
                 }
@@ -97,13 +98,13 @@ impl QueueType {
             for line in queue.values_mut() {
                 if line.is_empty() { continue; }
                 let calls = line.pop_back().unwrap();
-                if !matches!(calls, PyCall::Local(_)) {
+                if !matches!(calls, FnCall::Local(_)) {
                     line.push_back(calls); // return unchanged
                     continue; // [breaker] this line is busy: take the next topic, not the next priority
                 } else {
-                    if let PyCall::Local(mut call) = calls {
+                    if let FnCall::Local(mut call) = calls {
                         if call.is_queue(false) {
-                            let py = PyCall::InProgressSaved(call.id, call.started.unwrap_or(Instant::now()));
+                            let py = FnCall::InProgressSaved(call.id, call.started.unwrap_or(Instant::now()));
                             line.push_back(py);
                         }
                         result = Some(call.to_owned());
@@ -140,7 +141,7 @@ impl QueueType {
                 for c in q {
                     qq += 1;
                     match c {
-                        PyCall::Local(l) => {
+                        FnCall::Local(l) => {
                             match &fn_log {
                                 status_request::FnLog::FnLogId(fn_log_id) => {
                                     if &l.id == fn_log_id {
@@ -159,11 +160,11 @@ impl QueueType {
                                 }
                             }
                         }
-                        PyCall::InProgressSaved(l, u) => if let status_request::FnLog::FnLogId(fn_log_id) = &fn_log
+                        FnCall::InProgressSaved(l, u) => if let status_request::FnLog::FnLogId(fn_log_id) = &fn_log
                             && l == fn_log_id {
                                 return Some(status_response::FnLog::Status(FnStatus { status: Some(fn_status::Status::InProcSec(u.elapsed().as_secs() as u32)) }));
                             }
-                        PyCall::InProgressUnSaved(l, t) => if let status_request::FnLog::Uuid(fn_log_uuid) = &fn_log {
+                        FnCall::InProgressUnSaved(l, t) => if let status_request::FnLog::Uuid(fn_log_uuid) = &fn_log {
                             let u = fn_log_uuid.to_string();
                             if fn_log_uuid.len() <= 3 {
                                 uuid.push(u)
@@ -171,13 +172,13 @@ impl QueueType {
                                 return Some(status_response::FnLog::Status(FnStatus { status: Some(fn_status::Status::InProcSec(t.elapsed().as_secs() as u32)) }));
                             }
                         }
-                        PyCall::RemoteSaved(n, l) => {
+                        FnCall::RemoteSaved(n, l) => {
                             if let status_request::FnLog::FnLogId(fn_log_id) = &fn_log
                                 && l == fn_log_id {
                                     return Some(status_response::FnLog::Status(FnStatus { status: Some(fn_status::Status::RemoteHost(*n)) }));
                                 }
                         }
-                        PyCall::RemoteUnSaved(_, _) => {
+                        FnCall::RemoteUnSaved(_, _) => {
                             //
                         }
                     }
@@ -199,9 +200,9 @@ impl QueueType {
             for q in v.values() {
                 for l in q {
                     match l {
-                        PyCall::Local(_) => { cnt_l += 1; }
-                        PyCall::InProgressSaved(_, _)
-                        | PyCall::InProgressUnSaved(_, _) => { cnt_i += 1; }
+                        FnCall::Local(_) => { cnt_l += 1; }
+                        FnCall::InProgressSaved(_, _)
+                        | FnCall::InProgressUnSaved(_, _) => { cnt_i += 1; }
                         _ => {}
                     }
                 }
@@ -286,14 +287,14 @@ mod tests {
 
         let mut lines = HashMap::new();
         let mut line = VecDeque::new();
-        line.push_front(PyCall::InProgressSaved(0, Instant::now()));
+        line.push_front(FnCall::InProgressSaved(0, Instant::now()));
         lines.insert("".to_string(), line);
         q.0.insert(1, lines);
         assert!(q.pick_one().is_none());
 
         let mut lines = HashMap::new();
         let mut line = VecDeque::new();
-        line.push_front(PyCall::InProgressSaved(0, Instant::now()));
+        line.push_front(FnCall::InProgressSaved(0, Instant::now()));
         lines.insert("".to_string(), line);
         q.0.insert(1, lines);
         assert!(q.pick_one().is_none());

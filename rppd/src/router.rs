@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [db-tag] One rppd per database behind one port (yt-pgxt combined-config.md D11):
 //! the embedder mounts this router instead of an instance's own services. A call
 //! goes to the instance its `rppd-db` names - what a tagged instance sends its peers

@@ -75,6 +75,13 @@ database:
                     name: "+"
                     unique: true
                 description: "The node acts as cluster coordinator. Used values: true or null"
+            - column:
+                name: runtimes
+                type: varchar(64)
+                description: >
+                    [monty] The runtimes the rppd of this host is built with, comma separated:
+                    CPython, RustSandbox. Written by the host itself. A host that lacks a runtime
+                    a function asks for does not take the master role while a live host has them.
 
       # ── functions ────────────────────────────────────────────────────────
           triggers:
@@ -235,6 +242,17 @@ database:
                 name: error
                 type: text
                 description: Why this function was last held back or failed to install. NULL when installed.
+            - column:
+                name: runtime
+                type: varchar(16)
+                defaultValue: "'CPython'"
+                constraint:
+                    nullable: false
+                description: >
+                    [monty] The runtime the function runs in: CPython, or RustSandbox (the sandbox,
+                    monty.md). The column decides; the code sees it as the environment variable
+                    RPPD_RUNTIME. Another value, or a runtime not built into the rppd that loads the
+                    row, holds the row back, the reason in error.
 
             # ── [test] the test(level) of the code, run on a check only, never on an event ──
             - column:

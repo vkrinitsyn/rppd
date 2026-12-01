@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Coverage of a function's and its log row's plain rules: ids, topics, settings and SQL text.
 
 use super::*;
@@ -9,7 +10,7 @@ fn rpfn(id: i32, table: &str, topic: &str) -> RpFn {
         breaker_fails: 3, breaker_slow_ms: 7, breaker_open_sec: 0, breaker_open_max_sec: 90,
         max_attempts: 0, notify_q: None, dlq: None,
         max_parallel: 4, min_parallel: 0, target_ms: 9, rate_per_sec: 5, burst: 0, max_backlog: 2,
-        test_level: None, test_timestamp: None }
+        test_level: None, test_timestamp: None, runtime: "CPython".into() }
 }
 
 fn log_with(trig: &[(&str, &str)]) -> RpFnLog {
@@ -71,6 +72,18 @@ fn topics_say_what_the_queue_is_named() {
     assert!(by.to_repeat_result().pk_value.is_none());
 }
 
+/// [monty] err_msg takes any runtime's error as text: the same message whichever raised it
+#[test]
+fn an_error_message_of_any_runtime_names_the_input() {
+    let mut f = rpfn(1, "public.a", "shared");
+    let log = log_with(&[("id", "7")]);
+    let plain = f.err_msg("ValueError: boom", &log);
+    assert!(plain.contains("public.a") && plain.contains("shared") && plain.contains("boom"), "{}", plain);
+    f.verbose_debug = true;
+    assert!(f.err_msg("boom", &log).contains("id=7"));
+}
+
+#[cfg(feature = "python")]
 #[test]
 fn an_error_message_names_the_input_and_the_code_when_asked() {
     let mut f = rpfn(1, "public.a", "shared");

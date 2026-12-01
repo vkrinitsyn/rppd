@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 #![allow(unused_variables, dead_code)]
 
 use std::ffi::CString;
@@ -8,9 +9,11 @@ use pyo3::{IntoPyObject, Py, PyAny, PyErr, PyResult, Python};
 use pyo3::ffi::c_str;
 use pyo3::prelude::PyModule;
 use pyo3::types::{IntoPyDict, PyAnyMethods};
-use uuid::Uuid;
 
-use crate::rd_config::{RppdNodeCluster, SecretChecker, SecretOpener, TIMEOUT_MS};
+use crate::rd_config::{RppdNodeCluster, TIMEOUT_MS};
+use crate::secret::{secret_names, SecretError};
+#[cfg(test)]
+use crate::secret::{set_secret_checker, set_secret_opener};
 use crate::rd_fn::{RpFn, RpFnLog};
 use crate::LP;
 
@@ -57,23 +60,6 @@ impl Drop for PyContext {
     }
 }
 
-/// Queue configuration
-// a queue line holds mostly Local calls: a Box for each would cost more than the size it saves
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
-pub enum PyCall {
-    /// scheduled local future call. this._fn must set
-    Local(RpFnLog),
-    /// to track a queue or able to return
-    InProgressSaved(i64, Instant),
-    /// if the fn exec progress not logged, than on master change the queue will lost
-    InProgressUnSaved(Uuid, Instant),
-    /// host id for future use
-    RemoteSaved(i32, i64),
-    RemoteUnSaved(i32, Uuid),
-}
-
-
 /// python module to import
 pub const POSTGRES_PY: &str = "psycopg2";
 pub const ETCD_PY: &str = "etcd3";
@@ -94,21 +80,8 @@ pub const VALUE: &str = "VALUE";
 pub const SECRET: &str = "SECRET";
 /// [otel] the call's own W3C traceparent, to continue its trace (rd_config.rs)
 pub const TRACE: &str = "TRACE";
-
-/// [skv] The host's secret opener (ytserv's secret store), set through
-/// `ConfigurationRequest::Secrets`. One per process, like the embedded runtime.
-static SECRET_OPENER: std::sync::RwLock<Option<SecretOpener>> = std::sync::RwLock::new(None);
-
-pub(crate) fn set_secret_opener(o: Option<SecretOpener>) {
-    *SECRET_OPENER.write().unwrap_or_else(|e| e.into_inner()) = o;
-}
-
-/// [rotate-key] The host's check (`ConfigurationRequest::SecretCheck`), as the opener
-static SECRET_CHECKER: std::sync::RwLock<Option<SecretChecker>> = std::sync::RwLock::new(None);
-
-pub(crate) fn set_secret_checker(c: Option<SecretChecker>) {
-    *SECRET_CHECKER.write().unwrap_or_else(|e| e.into_inner()) = c;
-}
+/// [monty] the environment variable a function reads its runtime from: CPython here
+pub const RPPD_RUNTIME: &str = "RPPD_RUNTIME";
 
 /// [skv] `SECRET` in a function's locals: `SECRET.get("name")` -> str,
 /// `SECRET.get_bytes("name")` -> bytes, [rotate-key] `SECRET.check("name", value)` ->
@@ -121,27 +94,23 @@ pub struct Secrets {
     names: Vec<String>,
 }
 
-impl Secrets {
-    fn listed(&self, name: &str) -> PyResult<()> {
-        if !self.names.iter().any(|n| n == name) {
-            return Err(pyo3::exceptions::PyPermissionError::new_err(tr!("py.not_listed", name = format!("{:?}", name))));
-        }
-        Ok(())
+/// [skv] secret.rs's refusal, as Python raises it
+fn py_err(e: SecretError) -> PyErr {
+    match e {
+        SecretError::NotListed(_) => pyo3::exceptions::PyPermissionError::new_err(e.to_string()),
+        SecretError::NoStore => pyo3::exceptions::PyRuntimeError::new_err(e.to_string()),
+        SecretError::Store(m) => pyo3::exceptions::PyKeyError::new_err(m),
     }
+}
 
+impl Secrets {
     fn open(&self, name: &str) -> PyResult<Vec<u8>> {
-        self.listed(name)?;
-        let o = SECRET_OPENER.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let o = o.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err(tr!("py.no_store")))?;
-        o(name).map_err(pyo3::exceptions::PyKeyError::new_err)
+        crate::secret::open(&self.names, name).map_err(py_err)
     }
 
     /// [rotate-key] `presented` against the secret, by the host
     fn check_raw(&self, name: &str, presented: &[u8]) -> PyResult<bool> {
-        self.listed(name)?;
-        let c = SECRET_CHECKER.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let c = c.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err(tr!("py.no_store")))?;
-        c(name, presented).map_err(pyo3::exceptions::PyKeyError::new_err)
+        crate::secret::check(&self.names, name, presented).map_err(py_err)
     }
 }
 
@@ -174,16 +143,15 @@ impl Secrets {
     }
 }
 
-/// `secret_names` as written: names separated by commas or whitespace.
-pub(crate) fn secret_names(s: Option<&str>) -> Vec<String> {
-    s.unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|n| !n.is_empty()).map(|n| n.to_string()).collect()
-}
-
 impl RppdNodeCluster {
     /// create Python runtime and DB connection
     #[inline]
     pub(crate) async fn new_py_context(&self, f: &RpFn) -> Result<PyContext, PyErr> {
         let db_url = self.cfg.read().await.db_url();
+        // [monty] the runtime a function runs in, in its environment: one source can branch on it
+        Python::attach(|py| -> PyResult<()> {
+            py.import("os")?.getattr("environ")?.set_item(RPPD_RUNTIME, crate::engine::Runtime::CPython.name())
+        })?;
         let module: Py<PyModule> = Python::attach(|py| -> PyResult<_> {
             Ok(PyModule::import(py, POSTGRES_PY)?.into())
         })?;
@@ -609,6 +577,7 @@ mod skv_tests {
 
     #[test]
     fn a_function_opens_only_what_it_lists_and_only_with_an_opener() {
+        let _g = crate::secret::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_secret_opener(None);
         let s = Secrets { names: vec!["db_password".into()] };
         assert!(s.open("db_password").is_err(), "no opener in this host");
@@ -622,6 +591,7 @@ mod skv_tests {
     /// only with a checker
     #[test]
     fn a_function_checks_a_value_only_for_what_it_lists() {
+        let _g = crate::secret::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_secret_checker(None);
         let s = Secrets { names: vec!["api_key".into()] };
         assert!(s.check_raw("api_key", b"old").is_err(), "no checker in this host");
