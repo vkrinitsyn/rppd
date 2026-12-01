@@ -43,7 +43,7 @@ etcd-client = { version = "^0.21", optional = true}
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio", "chrono"] }
 
 rust-i18n = "4"
-cron-parser = "0.12"
+cron-parser = "0.13"
 dns-lookup = "4.0"
 shims = "0.1"
 rppd-common = {version = "0.2.5", path = "../rppd-common"}
