@@ -316,6 +316,7 @@ rppd_event(PG_FUNCTION_ARGS)
     char           *table_name;
     char           *schema_name;
     char           *full_table_name;
+    bool            config_event;
     char           *guc_node;
     DbAction        event_type;
     DbEventRequest  event_req;
@@ -362,6 +363,13 @@ rppd_event(PG_FUNCTION_ARGS)
     table_name = RelationGetRelationName(rel);
     schema_name = get_namespace_name(RelationGetNamespace(rel));
     full_table_name = psprintf("%s.%s", schema_name, table_name);
+    /*
+     * [failover] An event of the node table itself (rppd_config) only tells the nodes: one that
+     * cannot reach the master is said (WARNING), not failed - else, the master down, its row
+     * could not be changed, and no node took the master role over. Every other table's event
+     * not sent fails its write, as ever: none is lost.
+     */
+    config_event = strcmp(table_name, "rppd_config") == 0;
 
     /* Determine event type */
     if (TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event))
@@ -426,6 +434,8 @@ rppd_event(PG_FUNCTION_ARGS)
                      host, rppd_grpc_last_error());
                 pfree(host);
                 pfree(full_table_name);
+                if (config_event)
+                    return PointerGetDatum(rettuple);
                 ereport(ERROR,
                         (errcode(ERRCODE_CONNECTION_FAILURE),
                          errmsg("rppd: failed to connect to server")));
@@ -470,6 +480,8 @@ rppd_event(PG_FUNCTION_ARGS)
              host_copy, error);
         pfree(host_copy);
         pfree(full_table_name);
+        if (config_event)
+            return PointerGetDatum(rettuple);
 
         ereport(ERROR,
                 (errcode(ERRCODE_CONNECTION_FAILURE),

@@ -1,0 +1,82 @@
+name: e2e
+
+# [e2e] End to end, as README "Usage" sets it up: a PostgreSQL with the C extension (rppd-pg-c,
+# built here) and rppd nodes beside it - a write fires the trigger, rppd runs the function on
+# CPython and on the Monty sandbox, a cron job, two nodes and the master's handover (e2e/run.sh
+# says what is asserted).
+#
+# One line coverage of it all: rppd's tests and the binary the e2e runs are built for coverage
+# (cargo llvm-cov show-env), and one report covers both. The gate starts at ci.yml's 36% - the
+# daemon's database paths were measured by no test before - to be raised to what this measures.
+on:
+  push:
+    branches-ignore: ["dependabot/**"]   # their pull request runs it
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "20 8 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24   # an estimate of 16 min, a cold build, + 50%
+    env:
+      PG: "16"
+      E2E_WORK: ${{ github.workspace }}/e2e-work
+    defaults:
+      run:
+        shell: bash
+        working-directory: rppd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: rppd
+      # the workspace patches etcds to the sibling checkout (../etcd), as ci.yml
+      - uses: actions/checkout@v7
+        with:
+          repository: vkrinitsyn/etcd
+          path: etcd
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # etcds' protos and pyo3's libpython, as ci.yml; PostgreSQL 16, its server headers, libcurl
+      # and protobuf-c for the C extension; psycopg2, the DB a CPython function is handed
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev python3-dev
+          postgresql-$PG postgresql-server-dev-$PG libcurl4-openssl-dev libprotobuf-c-dev protobuf-c-compiler python3-psycopg2
+      - name: the C extension
+        run: |
+          # with_llvm=no: PGDG's PostgreSQL is built with LLVM, and PGXS would emit JIT bitcode
+          # with clang, which the runner has not
+          make -C rppd-pg-c PG_CONFIG="/usr/lib/postgresql/$PG/bin/pg_config" with_llvm=no
+          echo "PG_BIN=/usr/lib/postgresql/$PG/bin" >> "$GITHUB_ENV"
+      # [monty] the sandbox's worker, the version monty-pool takes (as ci.yml's monty job)
+      - run: |
+          cargo install monty-runtime@1.7.0 --locked --root "$RUNNER_TEMP/monty"
+          echo "RPPD_MONTY_WORKER=$RUNNER_TEMP/monty/bin/monty" >> "$GITHUB_ENV"
+      # one step, so the coverage environment holds from the build to the report
+      - name: the tests and the end to end, built for coverage
+        run: |
+          source <(cargo llvm-cov show-env --export-prefix)
+          cargo llvm-cov clean --workspace
+          cargo test -p rppd --features monty --no-fail-fast
+          cargo test -p rppd-common --no-fail-fast
+          cargo build -p rppd --features monty
+          e2e/run.sh
+          cargo llvm-cov report --lcov --output-path lcov-e2e.info
+          cargo llvm-cov report --summary-only | tail -3
+      - name: coverage check, unit and end to end, 36% of the lines
+        run: |
+          source <(cargo llvm-cov show-env --export-prefix)
+          cargo llvm-cov report --summary-only --fail-under-lines 36 | tail -1
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-work
+          path: e2e-work/
+          if-no-files-found: ignore

@@ -113,24 +113,8 @@ impl RppdNodeCluster {
             (cfg.name.clone(), cfg.bind.clone(), cfg.port)
         };
 
-        let addrsv:Vec<&str> = bind.split(",").collect();
-        let adr: Vec<&str> = if addrsv[0].starts_with("http") {
-            let url: Vec<&str> = addrsv[0].split("//").collect();
-            url[1].split(":").collect()
-        } else {
-            addrsv[0].split(":").collect()
-        };
-        
-        let bind = adr[0];
-        let adr = if bind.chars().next().unwrap_or(' ').is_numeric() {
-            addrsv[0].parse::<SocketAddr>().map_err(|e| tr!("lib.bind", bind = bind, err = e))?
-        } else {
-            let ips: Vec<std::net::IpAddr> = dns_lookup::lookup_host(bind).expect(&tr!("lib.lookup", bind = bind)).collect();
-            if ips.is_empty() {
-                return Err(format!("{}{}", LP, tr!("lib.no_ip", bind = bind)));
-            }
-            SocketAddr::new(ips[0], port)
-        };
+        let (adr, bind) = listen_addr(&bind, port)?;
+        let bind = bind.as_str();
 
         #[cfg(feature = "etcd-embeded")] info!(self.log, "{}", tr!("lib.start_etcd", name = name, bind = bind));
         #[cfg(not(feature = "etcd-embeded"))] info!(self.log, "{}", tr!("lib.start", name = name, bind = bind));
@@ -259,6 +243,25 @@ impl RppdNodeCluster {
 
 
 
+/// [bind] The address to serve on: the first of `bind` (`host[:port]`, an `http://` url, a list),
+/// its own port or else `port` - the arguments keep the port apart (`RppdConfig::port`), so a
+/// numeric host came here without one and did not parse (RPPD-E012), only a name took `port`.
+/// With it, the host as given.
+pub(crate) fn listen_addr(bind: &str, port: u16) -> Result<(SocketAddr, String), String> {
+    let first = bind.split(',').next().unwrap_or("");
+    let hostport = first.split_once("//").map(|(_, r)| r).unwrap_or(first);
+    let adr: Vec<&str> = hostport.split(':').collect();
+    let host = adr[0].to_string();
+    let port = adr.get(1).and_then(|p| p.parse::<u16>().ok()).unwrap_or(port);
+    let ip = if host.chars().next().unwrap_or(' ').is_numeric() {
+        host.parse::<std::net::IpAddr>().map_err(|e| tr!("lib.bind", bind = host, err = e))?
+    } else {
+        let ips: Vec<std::net::IpAddr> = dns_lookup::lookup_host(&host).expect(&tr!("lib.lookup", bind = host)).collect();
+        *ips.first().ok_or_else(|| format!("{}{}", LP, tr!("lib.no_ip", bind = host)))?
+    };
+    Ok((SocketAddr::new(ip, port), host))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(warnings, unused)]
@@ -266,6 +269,16 @@ mod tests {
     #[tokio::test]
     async fn test_compile() {
         assert!(true);
+    }
+
+    /// [bind] a numeric host takes the arguments' port when it names none; its own when it does
+    #[test]
+    fn a_numeric_host_serves_on_the_given_port() {
+        let at = |b: &str, p: u16| super::listen_addr(b, p).map(|(a, h)| (a.to_string(), h));
+        assert_eq!(at("127.0.0.1", 18881), Ok(("127.0.0.1:18881".into(), "127.0.0.1".into())));
+        assert_eq!(at("127.0.0.1:9000", 1).unwrap().0, "127.0.0.1:9000");
+        assert_eq!(at("http://127.0.0.1:9001,10.0.0.1:2", 1).unwrap().0, "127.0.0.1:9001");
+        assert!(at("127.0.0.x", 1).is_err(), "no address");
     }
 }
 

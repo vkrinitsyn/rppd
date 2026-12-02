@@ -190,14 +190,18 @@ impl RppdConfig {
         let mut force_master = false;
         let mut verbose = false;
 
+        // [url-user] PGUSER and PGPASSWORD, read once: checked first for each argument, either one
+        // set took every argument - the URL, the bind address, the schema - and none was read
+        if let Some(v) = RppdConfig::try_parse_env(&cfg, "PGUSER") {
+            user = v;
+        }
+        if let Some(v) = RppdConfig::try_parse_env(&cfg, "PGPASSWORD") {
+            pwd = v;
+        }
         for (i, arg) in input.iter().enumerate().skip(1) {
             if i != file_idx {
                 if arg.as_str() == "--verbose" {
                     verbose = true;
-                } else if let Some(v) = RppdConfig::try_parse_env(&cfg, "PGUSER") {
-                    user = v;
-                } else if let Some(v) = RppdConfig::try_parse_env(&cfg, "PGPASSWORD") {
-                    pwd = v;
                 } else if let Some(v) = RppdConfig::try_parse_cfg(arg, &cfg, "postgresql://", URL) {
                     db_url = v;
                 } else if let Some(v) = RppdConfig::try_parse_cfg(arg, &cfg, "df://", DF) {
@@ -238,6 +242,16 @@ impl RppdConfig {
             }
         }
 
+        // [url-user] the URL's own user and password, when it names them: db_url() builds the
+        // connection from these, and a URL's `postgres@` gave way to $USER
+        if let Some((u, p)) = url_credentials(&db_url) {
+            if !u.is_empty() {
+                user = u;
+            }
+            if let Some(p) = p {
+                pwd = p;
+            }
+        }
         Ok(RppdConfig {
             node, cluster, name, db_url, df_url, ch_url, user, pwd, file,
             schema, table: CFG_TABLE.to_string(),
@@ -395,6 +409,19 @@ impl RppdConfig {
 }
 
 #[allow(warnings)]
+/// [url-user] A connection URL's user and password (`scheme://user[:password]@host...`): None
+/// when it names no user; the password None when it names none
+#[cfg(not(feature = "lib-embedded"))]
+fn url_credentials(url: &str) -> Option<(String, Option<String>)> {
+    let rest = url.split_once("://").map(|(_, r)| r)?;
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    Some(match userinfo.split_once(':') {
+        Some((u, p)) => (u.to_string(), Some(p.to_string())),
+        None => (userinfo.to_string(), None),
+    })
+}
+
 #[cfg(test)]
 #[cfg(not(feature = "lib-embedded"))]
 mod tests {
@@ -418,6 +445,19 @@ mod tests {
         c.db_tag = String::new();
         assert_eq!(c.qkey("/q/orders"), "/q/orders");
         assert_eq!(c.unqkey("/q/orders"), "/q/orders");
+    }
+
+    /// [url-user] a URL's user and password are the connection's: `postgres@` was dropped for
+    /// $USER, and rppd connected as a role that did not exist
+    #[test]
+    fn a_urls_user_and_password_are_taken() {
+        assert_eq!(url_credentials("postgresql://ann:pw@127.0.0.1:5498/db"), Some(("ann".into(), Some("pw".into()))));
+        assert_eq!(url_credentials("postgresql://bob@127.0.0.1/db?sslmode=disable"), Some(("bob".into(), None)));
+        assert_eq!(url_credentials("postgresql://127.0.0.1:5498/db"), None);
+        assert_eq!(url_credentials("postgresql://u@host/db?x=a@b"), Some(("u".into(), None)), "an @ after the host is not the user's");
+        let c = RppdConfig::new(vec!["rppd".into(), "postgresql://ann:pw@127.0.0.1:5498/rppd_e2e".into(), "127.0.0.1:18881".into()]).unwrap();
+        assert_eq!((c.user.as_str(), c.pwd.as_str(), c.port), ("ann", "pw", 18881));
+        assert_eq!(c.db_url(), "postgres://ann:pw@127.0.0.1:5498/rppd_e2e");
     }
 
     #[inline]

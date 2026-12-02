@@ -934,10 +934,13 @@ impl RppdNodeCluster {
                 .replace("%TABLE%", table.as_str())
                 ;
 
-            let master = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+            // [master] true or NULL (pg_setup.sql: unique): a node that is not the master reads
+            // NULL - decoded as a bool it stopped the second node's start (RPPD-E025)
+            let master = sqlx::query_scalar::<_, Option<bool>>(sqlx::AssertSqlSafe(sql))
                 .bind(id)
                 .fetch_one(&pool).await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .unwrap_or(false);
             if master {
                 self.master.store(true, Ordering::Relaxed);
                 self.master_id.store(id, Ordering::Relaxed);

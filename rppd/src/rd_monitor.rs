@@ -360,8 +360,10 @@ impl RppdNodeCluster {
             .replace("%TABLE%", table.as_str());
 
         if let Some(master_id) = prev_db_master { // unregister previous master
-            if let Ok(_ok) = sqlx::query(sqlx::AssertSqlSafe(sql_dwn)).bind(master_id).execute(&self.db()).await {
-                info!(self.log, "{}{}", LP, tr!("monitor.removed", id = master_id));
+            match sqlx::query(sqlx::AssertSqlSafe(sql_dwn)).bind(master_id).execute(&self.db()).await {
+                Ok(_ok) => info!(self.log, "{}{}", LP, tr!("monitor.removed", id = master_id)),
+                // [failover] said: the mark below then fails on the unique master flag, and this is why
+                Err(e) => error!(self.log, "{}{}", LP, tr!("monitor.mark", err = e)),
             }
         }
 

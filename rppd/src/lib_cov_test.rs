@@ -175,8 +175,17 @@ async fn a_node_serves_switches_its_roles_and_stops() {
     cl.cfg.write().await.port = port2;
     cl.serve().await.expect("serve on a host name");
 
-    // a bare address without its port is refused
+    // [bind] a bare address takes the configured port: the arguments keep the port apart
+    // (RppdConfig::port), so `127.0.0.1:18881` on the command line came here bare and was
+    // refused - rppd could not serve on an IP address at all
+    let port3 = free_port();
     cl.cfg.write().await.bind = "127.0.0.1".into();
+    cl.cfg.write().await.port = port3;
+    cl.serve().await.expect("serve on a bare address, on the configured port");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port3)).is_ok(), "served on {}", port3);
+    // an address that is none is refused
+    cl.cfg.write().await.bind = "127.0.0.x".into();
     assert!(cl.serve().await.is_err());
 
 

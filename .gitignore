@@ -8,3 +8,5 @@
 **/*.so
 # CocoIndex Code (ccc)
 /.cocoindex_code/
+# the e2e's Python stubs (e2e/py), compiled as it runs
+__pycache__/
