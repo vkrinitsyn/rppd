@@ -1,1 +1,1 @@
-0.2.23 - a node takes the master role over from a stopped master, a second node starts beside it; rppd serves on an IP address; a connection URL's user and password are rppd's; PGUSER or PGPASSWORD set no longer takes every argument
+0.2.24 - dependencies raised: schema_guard_tokio 2.6.2, signon 1.2.1, etcds 0.25.3
