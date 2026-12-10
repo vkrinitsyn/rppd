@@ -40,7 +40,7 @@ etcd queue. `fn2_queue_to_clickhouse.py` consumes the queue entry, reads live
 cluster status, and writes both through **`CH`** - the `clickhouse_connect`
 client bound alongside `DB` and `ETCD`.
 
-Full setup, the pgbench driver and measured results live in the `yt-cluster-tests`
+Full setup, the pgbench driver and measured results live in the `yt-cluster-lite/tests`
 repo under `pipeline/`.
 
 ## Three things these examples encode

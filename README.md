@@ -460,11 +460,11 @@ Planned work, by priority: [TODO.md](TODO.md) (first: what is left of the sandbo
 ## End-to-end tests
 
 rppd runs inside the YT Cluster's ytserv, and is tested there, from the
-yt-cluster-tests repository (DBinvent/yt-cluster-tests) next to this one:
+yt-cluster-lite/tests repository (DBinvent/yt-cluster-lite) next to this one:
 
-- `yt-cluster-tests/topology/92_rppd.sh` - Python server functions triggered by a
+- `yt-cluster-lite/tests/topology/92_rppd.sh` - Python server functions triggered by a
   cluster commit, on a seven-node docker cluster;
-- `yt-cluster-tests/pipeline/` - the on-commit chain into etcd queues and ClickHouse.
+- `yt-cluster-lite/tests/pipeline/` - the on-commit chain into etcd queues and ClickHouse.
 
-`yt-cluster-tests/nightly/nightly.sh` runs them every night this repository (or
-another watched one) changed; see yt-cluster-tests/README.md.
+`yt-cluster-lite/tests/nightly/nightly.sh` runs them every night this repository (or
+another watched one) changed; see yt-cluster-lite/tests/README.md.
