@@ -47,7 +47,9 @@ jobs:
           tool: cargo-llvm-cov
       # etcds' protos and pyo3's libpython, as ci.yml; PostgreSQL 16, its server headers, libcurl
       # and protobuf-c for the C extension; psycopg2, the DB a CPython function is handed
-      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev python3-dev
+      # [ci] the runner's own Microsoft apt source is dropped first: its 403 failed apt-get update
+      # (2026-12-13), and nothing here comes from it
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev python3-dev
           postgresql-$PG postgresql-server-dev-$PG libcurl4-openssl-dev libprotobuf-c-dev protobuf-c-compiler python3-psycopg2
       - name: the C extension
         run: |

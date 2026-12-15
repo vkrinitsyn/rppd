@@ -50,7 +50,7 @@ jobs:
         with:
           tool: cargo-geiger
       # etcds' build.rs compiles its protos; pyo3 links libpython
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler python3-dev
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler python3-dev
       # a report, not a gate: the counts go to the log and the summary page
       # an absolute path: cargo-geiger 0.14 refuses a relative --manifest-path
       - run: cargo geiger --manifest-path "$GITHUB_WORKSPACE/rppd/rppd/Cargo.toml" --output-format GitHubMarkdown | tee -a "$GITHUB_STEP_SUMMARY"
