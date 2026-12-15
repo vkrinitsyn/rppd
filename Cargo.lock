@@ -1237,9 +1237,9 @@ dependencies = [
 
 [[package]]
 name = "etcds"
-version = "0.25.5"
+version = "0.25.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da5d674830d4524018a6c453018c17b839e2050d4265d3aad244ba09e6510b63"
+checksum = "f5a15b74d64efc25ccd765169d1c65ea5719256ecae15d8da17cee05a60ef84e"
 dependencies = [
  "clap",
  "dns-lookup",
@@ -3262,7 +3262,7 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rppd"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -3531,9 +3531,9 @@ dependencies = [
 
 [[package]]
 name = "schema_guard_tokio"
-version = "2.6.2"
+version = "2.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d39d7dbd17ec8916de877db68d6fcf821581c61de1d4de63a77f730a104942dc"
+checksum = "f8a6483f2bcba30fe6ebc491aa9fc92c843511cf2374188746193588c9b71b3f"
 dependencies = [
  "lazy_static",
  "regex",
@@ -3790,9 +3790,9 @@ dependencies = [
 
 [[package]]
 name = "signon"
-version = "1.3.1"
+version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31f7fbde2aa5f298dcdd1ba505c7ef48b91f6ca68ea781352dc03a8ea10c47a"
+checksum = "cd56c94e6f119fc9bf0a49076d339c1f0486f7f591c6f69afbc9af79734f237a"
 dependencies = [
  "anyhow",
  "argon2",
