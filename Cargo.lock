@@ -1237,9 +1237,9 @@ dependencies = [
 
 [[package]]
 name = "etcds"
-version = "0.25.7"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98e3d617b42815901554bd3f5920cfb969acab0846012d1164c6c6bff410b6fa"
+checksum = "012dd986143d4f472dda896a8c0b30bb135f51c7ce24c188c465b490ca73ceed"
 dependencies = [
  "clap",
  "dns-lookup",
@@ -3262,7 +3262,7 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rppd"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "arrow-array",
  "arrow-cast",
