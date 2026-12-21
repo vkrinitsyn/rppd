@@ -76,6 +76,15 @@ impl Settings {
         }
     }
 
+    /// [ceilings] The embedder's ceilings over the environment's: a call's time and memory the
+    /// lower of the two
+    pub(crate) fn capped(mut self, c: &crate::ceilings::Ceilings) -> Self {
+        let ms = crate::ceilings::Ceilings::below(self.timeout.as_millis() as u64, c.timeout_ms).max(1);
+        self.timeout = Duration::from_millis(ms);
+        self.memory_mb = crate::ceilings::Ceilings::below(self.memory_mb as u64, c.memory_mb).max(1) as usize;
+        self
+    }
+
     /// what a call's host services may take (monty_svc.rs)
     pub(crate) fn service_limits(&self) -> crate::monty_svc::Limits {
         crate::monty_svc::Limits { time: self.timeout, result_bytes: self.result_mb << 20 }
@@ -169,7 +178,7 @@ impl MontyContext {
                 o.1 = true;
             }
         });
-        let host = Host::of(fc);
+        let host = Host::of_in(fc, &self.services.db_name);
         let mut calls = crate::monty_svc::Calls::new(self.services.clone(), self.settings.service_limits());
         let mut inputs = inputs;
         if let Some(secret) = host.secret_object() {
@@ -243,15 +252,24 @@ pub(crate) fn inputs(x: &RpFnLog, fc: &RpFn) -> NamedValues {
     v
 }
 
-/// The host objects of one call: SECRET, for the names the function lists
+/// The host objects of one call: SECRET, for the names the function lists, of its own database
 pub(crate) struct Host {
     names: Vec<String>,
     secret: MontyUuid,
+    /// [tenant-fn] the function's database: its instance's (`RppdConfig::db_tag`), "" the default instance's
+    db: String,
 }
 
 impl Host {
+    #[cfg(test)]
     pub(crate) fn of(fc: &RpFn) -> Self {
-        Host { names: secret_names(fc.secret_names.as_deref()), secret: MontyUuid::from_u128(uuid::Uuid::new_v4().as_u128()) }
+        Self::of_in(fc, "")
+    }
+
+    /// [tenant-fn] the host objects of a function of database `db`: its secrets that database's alone
+    pub(crate) fn of_in(fc: &RpFn, db: &str) -> Self {
+        Host { names: secret_names(fc.secret_names.as_deref()), secret: MontyUuid::from_u128(uuid::Uuid::new_v4().as_u128()),
+            db: db.to_string() }
     }
 
     /// SECRET as the sandbox sees it: an instance of a host class, its methods routed back here
@@ -275,13 +293,13 @@ impl Host {
             "get" | "get_bytes" | "check" => match text(0, "name") {
                 None => Err(MontyException::new(ExcType::TypeError, Some(tr!("monty.secret_name")))),
                 Some(n) => match name {
-                    "get" => crate::secret::open(&self.names, &n).map_err(exception).and_then(|v| String::from_utf8(v)
+                    "get" => crate::secret::open_in(&self.names, &self.db, &n).map_err(exception).and_then(|v| String::from_utf8(v)
                         .map(MontyObject::string)
                         .map_err(|_| MontyException::new(ExcType::ValueError, Some(tr!("py.not_text", name = format!("{:?}", n)))))),
-                    "get_bytes" => crate::secret::open(&self.names, &n).map(MontyObject::bytes).map_err(exception),
+                    "get_bytes" => crate::secret::open_in(&self.names, &self.db, &n).map(MontyObject::bytes).map_err(exception),
                     _ => match arg(1, "value").and_then(|v| text_or_bytes(v)) {
                         None => Err(MontyException::new(ExcType::TypeError, Some(tr!("py.check_type")))),
-                        Some(raw) => crate::secret::check(&self.names, &n, &raw).map(MontyObject::bool).map_err(exception),
+                        Some(raw) => crate::secret::check_in(&self.names, &self.db, &n, &raw).map(MontyObject::bool).map_err(exception),
                     },
                 },
             },

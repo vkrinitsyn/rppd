@@ -1,7 +1,7 @@
 
 [package]
 name = "rppd"
-version = "0.2.29"
+version = "0.3.0"
 authors = ["Vladimir Krinitsyn <v.krinitsyn@gmail.com>"]
 edition = "2024"
 description = "RPPD - Rust Python Postgres"
@@ -50,8 +50,12 @@ arrow-cast = { version = "60.2", optional = true }
 
 # ^0.22.1: etcd's sibling checkout went to 0.22.1 (owner, 2026-10-29); since 0.21.4 the queue
 # registry by stream, and the ETCD-E052 cancel `consume` watches again after
-etcds = {version = "^0.26.0"}
+# >=0.26, <0.28: as ytserv asks (its feature `tenants` takes 0.27's identity hook); one etcds in its graph
+etcds = {version = ">=0.27.1"}
 etcd-client = { version = "^0.21", optional = true}
+# [jwt] the sandbox's JWT.verify: Ed25519 signatures (EdDSA) and the token's base64url parts
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"], optional = true }
+base64 = { version = "0.22", optional = true }
 
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio", "chrono"] }
 
@@ -81,14 +85,13 @@ etcd-client = { version = "^0.21", features = ["pub-response-field", "build-serv
 default = ["etcd-embeded", "python"]
 
 # [monty] the CPython runtime (pyo3, libpython): functions whose rppd_function.runtime is CPython.
-# On by default, and with lib-embedded, so an embedder's feature list (ytserv's: etcd-provided,
-# lib-embedded, default-features = false) keeps it as before
+# On by default; an embedder (default-features = false) names it: lib-embedded no longer takes it
 python = ["dep:pyo3"]
 
 # [monty] the sandbox runtime (Monty in monty-pool's worker processes): functions whose
 # rppd_function.runtime is RustSandbox. Off by default; needs the `monty` worker binary at run time
 # (RPPD_MONTY_WORKER, monty_rt.rs) and Rust 1.98
-monty = ["dep:monty-pool", "dep:monty-types", "dep:etcd-client"]
+monty = ["dep:monty-pool", "dep:monty-types", "dep:etcd-client", "dep:ed25519-dalek", "dep:base64"]
 
 # [monty] DF in the sandbox: SQL to the Ballista scheduler over Arrow Flight SQL, on this host
 # only (monty_df.rs) - the arrow crates, so a feature of its own
@@ -104,8 +107,9 @@ etcd-provided = []
 # queue messaging wont work in this case, only subscription to key change i.e. topic
 etcd-external = ["dep:etcd-client"]
 
-# The RPPD use as a library with config table extranally provided
-lib-embedded = ["python"]
+# The RPPD use as a library with config table extranally provided. No runtime of its own since
+# 0.3.0: an embedder names `python`, `monty` or both (YT Cluster: ytserv `monty`, ytserv-all both)
+lib-embedded = []
 tracer = ["dep:opentelemetry_sdk", "dep:opentelemetry", "etcds/tracer"]
 
 # expose an Apache DataFusion (aka Ballista) distributed SQL client to python functions as the `DF` variable.

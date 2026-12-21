@@ -119,7 +119,7 @@ SQL to the Ballista scheduler, with an API of its own.
 
 | Part | Where | Feature |
 |---|---|---|
-| The engine split: the context pool holds an `Engine`, CPython is one | `engine.rs`, `py.rs` | `python` (default; `lib-embedded` and `datafusion` take it) |
+| The engine split: the context pool holds an `Engine`, CPython is one | `engine.rs`, `py.rs` | `python` (default; `datafusion` takes it; `lib-embedded` no longer, since 0.3.0) |
 | `rppd_function.runtime`, rows held back (RPPD-E175, E176 in `error`, the master's to write) | `engine.rs`, `rd_config.rs`, `rppd.yaml` | - |
 | `RPPD_RUNTIME` in the code's environment | `py.rs`, `monty_rt.rs` | - |
 | The sandbox: Monty in `monty-pool` workers, its limits, its OS calls refused | `monty_rt.rs` | `monty` |
@@ -128,6 +128,9 @@ SQL to the Ballista scheduler, with an API of its own.
 | `DF` for the sandbox: Flight SQL, this host only (RPPD-E191) | `monty_df.rs` | `monty-df` |
 | `test(level)` in the sandbox | `monty_rt.rs` | `monty` |
 | The master: a node that lacks a runtime its functions need leaves the role to a live peer that has it (RPPD-E190); `rppd_config.runtimes` | `rd_monitor.rs`, `rd_config.rs`, `engine.rs` | standalone (not `lib-embedded`) |
+| The embedder's ceilings over each function's settings and the sandbox's limits; the calls of a day (RPPD-E197) | `ceilings.rs`, `rd_config.rs`, `monty_rt.rs` | - |
+| `ETCD` held to the instance's key prefixes (RPPD-E198) | `monty_svc.rs` | `monty` |
+| `JWT.verify(token[, audience])`: EdDSA against the embedder's issuers (RPPD-E199 to E208) | `jwt.rs`, `monty_svc.rs` | `monty` |
 
 ### The sandbox at run time
 
@@ -135,7 +138,8 @@ SQL to the Ballista scheduler, with an API of its own.
   MIT AND Python-2.0.1), at `RPPD_MONTY_WORKER` (default `monty` on PATH). rppd links only
   `monty-pool` and `monty-types` (no unsafe code of their own), at exactly 1.7.0: a bytes value is
   read through monty-types' unstable access.
-- Limits, from the environment (not `RppdConfig` fields: an embedder builds that struct):
+- Limits, from the environment, each lowered - never raised - by the embedder's
+  `RppdConfig::ceilings` (`timeout_ms`, `memory_mb`; ceilings.rs):
   `RPPD_MONTY_TIMEOUT_MS` (30000) a call's time - the sandbox's own running, and all its host
   calls (DB, ETCD, CH, DF) together within one deadline of that length; a DB statement stopped by
   the server just short of it (`statement_timeout`) and cancelled by its backend past it
@@ -199,9 +203,9 @@ Estimate: 2-3 weeks in all, most of it in rppd.
 
 ## Open
 
-- `ETCD` limited to key prefixes, as the plan above says: no prefix rule exists to apply yet (the
-  row's reserved `env` json could carry one) - the sandbox's `ETCD` reaches what CPython's etcd3
-  reaches.
+- `ETCD` limited to key prefixes: the embedder's `RppdConfig::etcd_prefixes`, for the sandbox only -
+  CPython's etcd3 reaches every key. A function's queues are its database's already (`db_tag`).
+- `JWT` for CPython: not given (PyJWT does it there).
 - Embedded in YT Cluster (`lib-embedded`), the master is ytserv's choice: choosing it by the
   runtimes a node has is YT Cluster's work (`rppd_config.runtimes` is written by standalone nodes).
 - The `monty` worker in the packages that turn the feature on (ytserv-all), with its licences'

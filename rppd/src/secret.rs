@@ -7,7 +7,7 @@
 // [monty] SECRET is a runtime's: with none in the build, nothing here is called
 #![cfg_attr(not(feature = "python"), allow(dead_code))]
 
-use crate::rd_config::{SecretChecker, SecretOpener};
+use crate::rd_config::{DbSecretOpener, SecretChecker, SecretOpener};
 
 /// [skv] The host's secret opener (ytserv's secret store), set through
 /// `ConfigurationRequest::Secrets`. One per process, like the embedded runtime.
@@ -15,6 +15,13 @@ static SECRET_OPENER: std::sync::RwLock<Option<SecretOpener>> = std::sync::RwLoc
 
 pub(crate) fn set_secret_opener(o: Option<SecretOpener>) {
     *SECRET_OPENER.write().unwrap_or_else(|e| e.into_inner()) = o;
+}
+
+/// [tenant-fn] The host's opener of a database's own secrets (`ConfigurationRequest::DbSecrets`)
+static SECRET_DB_OPENER: std::sync::RwLock<Option<DbSecretOpener>> = std::sync::RwLock::new(None);
+
+pub(crate) fn set_db_secret_opener(o: Option<DbSecretOpener>) {
+    *SECRET_DB_OPENER.write().unwrap_or_else(|e| e.into_inner()) = o;
 }
 
 /// [rotate-key] The host's check (`ConfigurationRequest::SecretCheck`), as the opener
@@ -62,6 +69,33 @@ pub(crate) fn open(names: &[String], name: &str) -> Result<Vec<u8>, SecretError>
     o.ok_or(SecretError::NoStore)?(name).map_err(SecretError::Store)
 }
 
+/// [tenant-fn] Database `db`'s own answer for `name`, when the host keeps secrets of that database's own
+fn own(db: &str, name: &str) -> Option<Result<Vec<u8>, String>> {
+    let d = SECRET_DB_OPENER.read().unwrap_or_else(|e| e.into_inner()).clone();
+    d.and_then(|o| o(db, name))
+}
+
+/// [tenant-fn] The value of `name` for a function of database `db` that lists `names`: that database's own when it
+/// keeps its own (never the store's then), else the secret store's
+pub(crate) fn open_in(names: &[String], db: &str, name: &str) -> Result<Vec<u8>, SecretError> {
+    listed(names, name)?;
+    match own(db, name) {
+        Some(r) => r.map_err(SecretError::Store),
+        None => open(names, name),
+    }
+}
+
+/// [tenant-fn] Is `presented` the secret `name`'s, for a function of database `db`: against that database's own
+/// value, in constant time, when it keeps its own; else the store's check
+pub(crate) fn check_in(names: &[String], db: &str, name: &str, presented: &[u8]) -> Result<bool, SecretError> {
+    listed(names, name)?;
+    match own(db, name) {
+        Some(r) => r.map_err(SecretError::Store)
+            .map(|v| v.len() == presented.len() && v.iter().zip(presented).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0),
+        None => check(names, name, presented),
+    }
+}
+
 /// [rotate-key] Is `presented` the secret `name`'s (the old or the new value while it rotates),
 /// by the host, for a function that lists `names`
 pub(crate) fn check(names: &[String], name: &str, presented: &[u8]) -> Result<bool, SecretError> {
@@ -73,6 +107,10 @@ pub(crate) fn check(names: &[String], name: &str, presented: &[u8]) -> Result<bo
 /// [test] the process's opener and checker are one each: a test that sets them holds this
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+#[path = "secret_db_test.rs"]
+mod db_tests;
 
 #[cfg(test)]
 mod tests {

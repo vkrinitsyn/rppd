@@ -222,9 +222,12 @@ pub struct RppdNodeCluster {
     /// [monty] the node's sandbox workers, made at its first RustSandbox call (engine.rs)
     #[cfg(feature = "monty")]
     pub(crate) monty: Arc<tokio::sync::OnceCell<Arc<monty_pool::Pool>>>,
-    /// [monty] the sandbox's own database pool, reset on release (monty_svc.rs sandbox_db)
+    /// [monty] the sandbox's own database pool, reset on release (monty_svc.rs sandbox_db); [tenant-fn] its role's,
+    /// made again when the config names another (`RppdConfig::db_role`)
     #[cfg(feature = "monty")]
-    pub(crate) monty_db: Arc<tokio::sync::OnceCell<sqlx::Pool<sqlx::Postgres>>>,
+    pub(crate) monty_db: Arc<tokio::sync::OnceCell<crate::monty_svc::SandboxDb>>,
+    /// [ceilings] this instance's calls of the day, for `Ceilings::calls_a_day`
+    pub(crate) calls_day: Arc<std::sync::Mutex<crate::ceilings::DayCount>>,
 
     /// currently executing queues per topic as generated name. None value means the RpFnLog is in progress as a queue set
     pub(crate) queue: Arc<RwLock<QueueType>>,
@@ -312,6 +315,12 @@ pub type SecretOpener = std::sync::Arc<dyn Fn(&str) -> Result<Vec<u8>, String> +
 /// `SECRET.check`, for the names it lists only (py.rs).
 pub type SecretChecker = std::sync::Arc<dyn Fn(&str, &[u8]) -> Result<bool, String> + Send + Sync>;
 
+/// [tenant-fn] The host's opener of a database's own secrets: (database, name) -> None when that database keeps
+/// none of its own (the `SecretOpener` and `SecretChecker` answer, as before), else its own answer - a database
+/// that keeps its own never reaches the store. A sandbox (Monty) function names its instance's database
+/// (`RppdConfig::db_tag`; the default instance's is ""), never another's, for the names it lists.
+pub type DbSecretOpener = std::sync::Arc<dyn Fn(&str, &str) -> Option<Result<Vec<u8>, String>> + Send + Sync>;
+
 // the variants stay unboxed: an embedder (ytserv) builds them, and a Box would change that public API
 #[allow(clippy::large_enum_variant)]
 pub enum ConfigurationRequest {
@@ -323,6 +332,8 @@ pub enum ConfigurationRequest {
     Secrets(Option<SecretOpener>),
     /// [rotate-key] the secret store's check; `None` takes it away
     SecretCheck(Option<SecretChecker>),
+    /// [tenant-fn] the opener of a database's own secrets; `None` takes it away
+    DbSecrets(Option<DbSecretOpener>),
 }
 
 impl RppdNodeCluster {
@@ -342,10 +353,16 @@ impl RppdNodeCluster {
                 if let Ok(mut g) = self.metrics.write() { *g = i; }
             }
             ConfigurationRequest::Config(cfg) => {
+                // [tenant-fn] the sandbox's SQL as the role the config names from now on, its contexts' too
+                #[cfg(feature = "monty")]
+                if let Some(db) = self.monty_db.get() {
+                    crate::monty_svc::follow_role(db, &cfg.db_url(), &cfg.db_role)?;
+                }
                 *self.cfg.write().await = cfg;
             }
             ConfigurationRequest::Secrets(o) => crate::secret::set_secret_opener(o),
             ConfigurationRequest::SecretCheck(c) => crate::secret::set_secret_checker(c),
+            ConfigurationRequest::DbSecrets(o) => crate::secret::set_db_secret_opener(o),
         }
         Ok(())
     }
@@ -455,8 +472,12 @@ impl RppdNodeCluster {
         // [monty] rows whose runtime is unknown or not built here: held back, the reason in `error`
         let mut held = Vec::new();
         let mut runs = Vec::new();
-        for f in r {
-            if let Some(why) = crate::engine::held_back(&f) {
+        // [ceilings] the embedder's: each function's shaper settings under them
+        // [tenant-fn] a tenant's instance: the sandbox alone
+        let (ceilings, role) = { let c = self.cfg.read().await; (c.ceilings, c.db_role.clone()) };
+        for mut f in r {
+            ceilings.cap(&mut f);
+            if let Some(why) = crate::engine::held_back(&f, &role) {
                 warn!(self.log, "{}{}", LP, why);
                 self.fns.write().await.remove(&f.id);
                 held.push((f.id, why));
@@ -648,6 +669,7 @@ impl RppdNodeCluster {
             monty: Arc::new(tokio::sync::OnceCell::new()),
             #[cfg(feature = "monty")]
             monty_db: Arc::new(tokio::sync::OnceCell::new()),
+            calls_day: Arc::new(Default::default()),
             cron: Arc::new(RwLock::new(CronContext {
                 crons: BTreeMap::new(),
                 jobs: Default::default(),
@@ -834,6 +856,7 @@ impl RppdNodeCluster {
                         parked: None,
                         granted: None,
                         traceparent: Some(traceparent.to_string()).filter(|t| !t.is_empty()), // [otel]
+                        refused: false,
                         trig_type: event as i32,
                         trig_value: Some(sqlx::types::Json::from(trig_value.clone())),
                         started_at: Utc::now(),
@@ -1047,6 +1070,23 @@ impl RppdNodeCluster {
                     Some(f) => f,
                     None => { self.shaper_undo(fc).await; return; }
                 };
+                // [ceilings] one of the instance's calls of the day, taken now: past them the call
+                // fails without running - its log row says why; it is done with (acknowledged, its
+                // line freed) but neither retried nor counted by its breaker and shaper
+                let day_cap = self.cfg.read().await.ceilings.calls_a_day;
+                let day = crate::ceilings::today();
+                if day_cap > 0 && !self.calls_day.lock().unwrap_or_else(|p| p.into_inner()).take(day, day_cap) {
+                    let e = tr!("cfg.day_full", calls = day_cap);
+                    warn!(self.log, "{}{}", LP, e);
+                    self.breaker_undo(fc.id);
+                    f.update(0, Err(e.clone()), self.db(), &schema, &self.log).await;
+                    if let Err(x) = self.sender.send(Some(RpFnLog { took_ms: Some(0), error_msg: Some(e), refused: true, ..f })).await {
+                        warn!(self.log, "{}{}", LP, x);
+                    }
+                    return;
+                }
+                // [ceilings] a call taken above that does not run after all gives it back
+                let give_back = || if day_cap > 0 { self.calls_day.lock().unwrap_or_else(|p| p.into_inner()).give_back(day); };
                 let started = Instant::now();
 
                 // [monty] a context of this function's own runtime
@@ -1064,6 +1104,7 @@ impl RppdNodeCluster {
                     }
                 }
                 if c.is_none() && max_con_cfg <= self.max_context.load(Ordering::Relaxed) {
+                    give_back();
                     self.breaker_undo(fc.id); // [breaker] not run after all
                     self.shaper_undo(fc).await; // [shaper] its slot back; it asks again
                     let f = RpFnLog { shaped: false, ..f };
@@ -1078,6 +1119,7 @@ impl RppdNodeCluster {
                             .map_err(|e| if cfg!(feature = "python") { tr!("cfg.connect_py", url = &db_url, err = e) } else { e }) {
                             Ok(p) => p,
                             Err(e) => {
+                                give_back();
                                 self.breaker_undo(fc.id); // [breaker] not run after all
                                 self.shaper_undo(fc).await;
                                 error!(self.log, "{}{}", LP, e);

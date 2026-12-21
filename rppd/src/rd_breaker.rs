@@ -134,6 +134,11 @@ impl RppdNodeCluster {
             Some(fc) => fc.clone(),
             None => { self.ack(f).await; return; }
         };
+        // [ceilings] refused by the day's calls: not run, so neither counted nor retried
+        if f.refused {
+            self.ack(f).await;
+            return;
+        }
         let cfg = fc.breaker_cfg();
         let now = Utc::now();
         #[cfg(feature = "tracer")]

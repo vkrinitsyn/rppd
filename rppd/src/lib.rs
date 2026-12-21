@@ -1,5 +1,8 @@
 // Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 // to use this package as embeded library
+// [rppd-monty] no unsafe code but CPython's (py.rs): a host taking rppd with Monty alone stays without;
+// a test build left out - its env::set_var (unsafe since edition 2024) is no code a host takes
+#![cfg_attr(all(not(feature = "python"), not(test)), forbid(unsafe_code))]
 
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
@@ -35,6 +38,11 @@ mod monty_svc;
 mod monty_df;
 /// [monty] a function's runtime, as the pool holds it; a queue's line item; SECRET's policy
 mod engine;
+/// [ceilings] what an instance's functions may take at most, the embedder's
+pub mod ceilings;
+/// [jwt] a token checked against the embedder's issuers, for the sandbox's JWT
+#[cfg(feature = "monty")]
+mod jwt;
 mod call;
 mod secret;
 

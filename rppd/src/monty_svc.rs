@@ -30,15 +30,28 @@ use tokio_stream::StreamExt;
 /// What the node gives its sandbox calls: its database, etcd, ClickHouse - each None where it has none
 #[derive(Clone, Default)]
 pub(crate) struct Services {
-    pub(crate) db: Option<Pool<Postgres>>,
+    /// [tenant-fn] the instance's one pool, shared by its contexts (see `SandboxDb`)
+    pub(crate) db: Option<SandboxDb>,
     /// the same database's URL: a statement past the call's time is cancelled over a connection
     /// of its own (pg_cancel_backend), the one it runs on being busy
     pub(crate) db_url: Option<String>,
+    /// [tenant-fn] the database the functions are of (the instance's `db_tag`; "" the default instance's): SECRET
+    /// opens that database's own secrets
+    pub(crate) db_name: String,
     /// etcd's host and port, as CPython's etcd3 client takes them
     pub(crate) etcd: Option<(String, String)>,
     pub(crate) ch_url: Option<String>,
     /// [monty-df] the Ballista scheduler (RppdConfig::df_url), on this host only
     pub(crate) df_url: Option<String>,
+    /// [ceilings] the key prefixes `ETCD` reaches (RppdConfig::etcd_prefixes); empty: every key
+    pub(crate) etcd_prefixes: std::sync::Arc<Vec<String>>,
+    /// [jwt] the issuers `JWT.verify` takes (RppdConfig::jwt_issuers); empty: no `JWT`
+    pub(crate) jwt: std::sync::Arc<Vec<crate::arg_config::JwtIssuer>>,
+}
+
+/// [ceilings] `key` inside one of `prefixes`; none: every key
+pub(crate) fn reaches(prefixes: &[String], key: &[u8]) -> bool {
+    prefixes.is_empty() || prefixes.iter().any(|p| !p.is_empty() && key.starts_with(p.as_bytes()))
 }
 
 fn uuid() -> MontyUuid {
@@ -85,6 +98,8 @@ pub(crate) struct Calls {
     pub(crate) etcd: MontyUuid,
     pub(crate) ch: MontyUuid,
     pub(crate) df: MontyUuid,
+    /// [jwt] the JWT object's id
+    pub(crate) jwt: MontyUuid,
     /// the call's one connection, held from its first statement to its end - a commit keeps it, as
     /// a psycopg2 connection is kept - and whether a transaction is open on it
     conn: Option<sqlx::pool::PoolConnection<Postgres>>,
@@ -98,10 +113,10 @@ pub(crate) struct Calls {
 
 impl Calls {
     pub(crate) fn new(s: Services, limits: Limits) -> Self {
-        Calls { s, limits, deadline: tokio::time::Instant::now() + limits.time, db: uuid(), etcd: uuid(), ch: uuid(), df: uuid(), conn: None, in_tx: false, backend: None, cursors: HashMap::new(), etcd_client: None, leases: HashMap::new() }
+        Calls { s, limits, deadline: tokio::time::Instant::now() + limits.time, db: uuid(), etcd: uuid(), ch: uuid(), df: uuid(), jwt: uuid(), conn: None, in_tx: false, backend: None, cursors: HashMap::new(), etcd_client: None, leases: HashMap::new() }
     }
 
-    /// The objects a call is handed by name: DB, ETCD, CH - each where the node has it
+    /// The objects a call is handed by name: DB, ETCD, CH, JWT - each where the node has it
     pub(crate) fn objects(&self) -> Vec<(&'static str, MontyObject)> {
         let mut v = Vec::new();
         if self.s.db.is_some() { v.push(("DB", instance("Connection", self.db))); }
@@ -109,12 +124,14 @@ impl Calls {
         if self.s.ch_url.is_some() { v.push(("CH", instance("Client", self.ch))); }
         #[cfg(feature = "monty-df")]
         if self.s.df_url.is_some() { v.push(("DF", instance("FlightSqlClient", self.df))); }
+        if !self.s.jwt.is_empty() { v.push(("JWT", instance("Jwt", self.jwt))); }
         v
     }
 
     /// whether `id` is one of these objects: a connection, a cursor, a client, a lease
     pub(crate) fn owns(&self, id: MontyUuid) -> bool {
-        id == self.db || id == self.etcd || id == self.ch || id == self.df || self.cursors.contains_key(&id) || self.leases.contains_key(&id)
+        id == self.db || id == self.etcd || id == self.ch || id == self.df || (id == self.jwt && !self.s.jwt.is_empty())
+            || self.cursors.contains_key(&id) || self.leases.contains_key(&id)
     }
 
     /// A method of one of these objects - within the call's time: a slow database, etcd or
@@ -168,6 +185,8 @@ impl Calls {
             self.ch_call(name, args).await
         } else if id == self.df {
             self.df_call(name, args).await
+        } else if id == self.jwt {
+            self.jwt_call(name, args)
         } else {
             Err(err(ExcType::AttributeError, tr!("monty.no_method", name = name)))
         }
@@ -284,7 +303,8 @@ impl Calls {
         if let Some(word) = transaction_control(sql) {
             return Err(err(ExcType::PermissionError, tr!("monty.tx_control", word = word)));
         }
-        let pool = self.s.db.clone().ok_or_else(|| err(ExcType::RuntimeError, tr!("monty.no_service", name = "DB")))?;
+        let pool = self.s.db.as_ref().map(|d| d.read().unwrap_or_else(|e| e.into_inner()).1.clone())
+            .ok_or_else(|| err(ExcType::RuntimeError, tr!("monty.no_service", name = "DB")))?;
         let cap = self.limits.result_bytes;
         let e = |x: sqlx::Error| err(ExcType::RuntimeError, x.to_string());
         if self.conn.is_none() {
@@ -344,8 +364,14 @@ impl Calls {
     }
 
     async fn etcd_call(&mut self, name: &str, args: &CallArgs) -> Result<MontyObject, MontyException> {
-        let key = |i: usize, kw: &str| args.arg(i).or_else(|| args.kwarg(kw)).and_then(text_or_bytes)
+        let value = |i: usize, kw: &str| args.arg(i).or_else(|| args.kwarg(kw)).and_then(text_or_bytes)
             .ok_or_else(|| err(ExcType::TypeError, tr!("monty.etcd_key")));
+        // [ceilings] a key - or a prefix, for get_prefix and delete_prefix - inside the prefixes
+        // this instance reaches: a prefix inside one holds only keys inside it
+        let prefixes = self.s.etcd_prefixes.clone();
+        let key = |i: usize, kw: &str| value(i, kw).and_then(|k| if reaches(&prefixes, &k) { Ok(k) } else {
+            Err(err(ExcType::PermissionError, tr!("monty.etcd_prefix", key = String::from_utf8_lossy(&k), prefixes = prefixes.join(", "))))
+        });
         let e = |x: etcd_client::Error| err(ExcType::RuntimeError, x.to_string());
         match name {
             "get" => {
@@ -363,7 +389,7 @@ impl Calls {
                 Ok(MontyObject::list(r.kvs().iter().map(|kv| MontyObject::tuple([MontyObject::bytes(kv.value().to_vec()), MontyObject::none()]))))
             }
             "put" => {
-                let (k, v) = (key(0, "key")?, key(1, "value")?);
+                let (k, v) = (key(0, "key")?, value(1, "value")?);
                 let lease = match args.arg(2).or_else(|| args.kwarg("lease")) {
                     None => None,
                     Some(l) if l.type_name() == "NoneType" => None,
@@ -393,6 +419,31 @@ impl Calls {
             }
             "close" => Ok(MontyObject::none()),
             _ => Err(err(ExcType::AttributeError, tr!("monty.no_method", name = format!("ETCD.{}", name)))),
+        }
+    }
+
+    // ── [jwt] JWT ───────────────────────────────────────────────────────────────────────────────
+
+    /// JWT.verify(token[, audience]): the token's claims, a dict, when it verifies against the
+    /// issuers the embedder named (jwt.rs); else PermissionError (ValueError: not a JWT)
+    fn jwt_call(&mut self, name: &str, args: &CallArgs) -> Result<MontyObject, MontyException> {
+        match name {
+            "verify" => {
+                let token = args.arg(0).or_else(|| args.kwarg("token")).and_then(|a| String::try_from(a).ok())
+                    .ok_or_else(|| err(ExcType::TypeError, tr!("monty.jwt_token")))?;
+                let audience = match args.arg(1).or_else(|| args.kwarg("audience")) {
+                    None => None,
+                    Some(a) if a.type_name() == "NoneType" => None,
+                    Some(a) => Some(String::try_from(a).map_err(|_| err(ExcType::TypeError, tr!("monty.jwt_token")))?),
+                };
+                crate::jwt::verify(&token, &self.s.jwt, audience.as_deref(), chrono::Utc::now().timestamp())
+                    .map(|claims| json(&serde_json::Value::Object(claims)))
+                    .map_err(|e| match e {
+                        crate::jwt::JwtError::Malformed(m) => err(ExcType::ValueError, m),
+                        crate::jwt::JwtError::Refused(m) => err(ExcType::PermissionError, m),
+                    })
+            }
+            _ => Err(err(ExcType::AttributeError, tr!("monty.no_method", name = format!("JWT.{}", name)))),
         }
     }
 
@@ -738,14 +789,59 @@ const RESET_SESSION: &str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET
 /// [monty] The sandbox's own database pool: the node's database and role, as CPython's psycopg2
 /// connects to it - never the node's own pool, and every connection given back reset (as DISCARD
 /// ALL does, RESET_SESSION), so what a call SET is gone before the next one takes it
+#[cfg(test)]
 pub(crate) fn sandbox_db(url: &str, connections: u32) -> Result<Pool<Postgres>, String> {
-    sqlx::postgres::PgPoolOptions::new()
-        .max_connections(connections.max(1))
-        .after_release(|c, _| Box::pin(async move {
+    sandbox_db_as(url, connections, "")
+}
+
+/// [tenant-fn] An instance's sandbox pool, shared by all its contexts: the role its SQL runs as
+/// (`RppdConfig::db_role`) and the pool of it - made again when the role changes (`follow_role`), so a context made
+/// before takes the new pool at its next statement, never the old role's
+pub(crate) type SandboxDb = std::sync::Arc<std::sync::RwLock<(String, Pool<Postgres>)>>;
+
+pub(crate) fn shared(role: &str, pool: Pool<Postgres>) -> SandboxDb {
+    std::sync::Arc::new(std::sync::RwLock::new((role.to_string(), pool)))
+}
+
+/// [tenant-fn] The shared pool made again, of the same size, when it runs as another role than `role`
+pub(crate) fn follow_role(db: &SandboxDb, url: &str, role: &str) -> Result<(), String> {
+    let size = {
+        let g = db.read().unwrap_or_else(|e| e.into_inner());
+        if g.0 == role {
+            return Ok(());
+        }
+        g.1.options().get_max_connections()
+    };
+    let pool = sandbox_db_as(url, size, role)?;
+    *db.write().unwrap_or_else(|e| e.into_inner()) = (role.to_string(), pool);
+    Ok(())
+}
+
+/// [tenant-fn] what a connection of a role's pool runs first: the role entered with the YT extension's session lock
+pub(crate) const ENTER: &str = "SELECT yt_session_enter($1, '{}')";
+
+/// [tenant-fn] The sandbox's pool whose SQL runs as `role` (`RppdConfig::db_role`): each connection entered as it
+/// with the YT extension's session lock at its start - no call changes it (SET ROLE, RESET ROLE, RESET ALL refused;
+/// a role changed in a function ends the connection) - and dropped after its call (no reset undoes a call's
+/// settings there). `role` empty: `sandbox_db`'s
+pub(crate) fn sandbox_db_as(url: &str, connections: u32, role: &str) -> Result<Pool<Postgres>, String> {
+    let options = sqlx::postgres::PgPoolOptions::new().max_connections(connections.max(1));
+    let options = if role.is_empty() {
+        options.after_release(|c, _| Box::pin(async move {
             sqlx::raw_sql(RESET_SESSION).execute(&mut *c).await.map(|_| true)
         }))
-        .connect_lazy(url)
-        .map_err(|e| tr!("cfg.connect_db", url = url, err = e))
+    } else {
+        let role = role.to_string();
+        options
+            .after_connect(move |c, _| {
+                let role = role.clone();
+                Box::pin(async move {
+                    sqlx::query(ENTER).bind(role).execute(&mut *c).await.map(|_| ())
+                })
+            })
+            .after_release(|_, _| Box::pin(async move { Ok(false) }))
+    };
+    options.connect_lazy(url).map_err(|e| tr!("cfg.connect_db", url = url, err = e))
 }
 
 fn percent(s: &str) -> String {
@@ -754,3 +850,7 @@ fn percent(s: &str) -> String {
         _ => format!("%{:02X}", b),
     }).collect()
 }
+
+#[cfg(test)]
+#[path = "monty_svc_test.rs"]
+mod tests;

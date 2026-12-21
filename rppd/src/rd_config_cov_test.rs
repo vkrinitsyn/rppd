@@ -246,7 +246,7 @@ try:\n    ETCD.put('/mty/x', 'v', lease=12345)\nexcept PermissionError as e:\n  
     let pool = crate::monty_rt::new_pool(&settings).await.expect("workers");
     let (host, port) = { let e = cl.etcd.read().await; (e.host.clone(), e.port.clone()) };
     let ctx = crate::monty_rt::MontyContext::new(std::sync::Arc::new(pool), settings,
-        crate::monty_svc::Services { db: Some(db.clone()), db_url: None, etcd: Some((host, port)), ch_url: None, df_url: None });
+        crate::monty_svc::Services { db: Some(crate::monty_svc::shared("", db.clone())), db_url: None, etcd: Some((host, port)), ch_url: None, df_url: None, ..Default::default() });
     let mut fc = RpFn { id: 60, code: code.into(), checksum: String::new(), schema_table: "public.kept".into(), topic: String::new(),
         queue: true, cleanup_logs_min: 0, priority: 1, fn_logging: true, verbose_debug: false, secret_names: None,
         breaker_fails: 0, breaker_slow_ms: 0, breaker_open_sec: 30, breaker_open_max_sec: 900, max_attempts: 0,
@@ -296,7 +296,7 @@ async fn a_sandbox_functions_db_is_its_own_and_bounded() {
     // one connection: the next call surely takes the one the last gave back
     let db = crate::monty_svc::sandbox_db(&url, 1).expect("the sandbox's pool");
     let ctx = crate::monty_rt::MontyContext::new(std::sync::Arc::new(pool), settings,
-        crate::monty_svc::Services { db: Some(db), db_url: Some(url.clone()), etcd: None, ch_url: None, df_url: None });
+        crate::monty_svc::Services { db: Some(crate::monty_svc::shared("", db)), db_url: Some(url.clone()), etcd: None, ch_url: None, df_url: None, ..Default::default() });
     let run = |code: &str| {
         let fc = RpFn { id: 61, code: code.into(), checksum: String::new(), schema_table: "public.t".into(), topic: String::new(),
             queue: true, cleanup_logs_min: 0, priority: 1, fn_logging: true, verbose_debug: false, secret_names: None,
@@ -514,5 +514,55 @@ async fn queued_events_run_on_the_python_stand_ins_and_their_logs_are_written() 
         "select count(*) from {}.rppd_function_log where took_ms is not null", schema)))
         .fetch_one(&db).await.unwrap();
     assert!(done >= 1, "some events ran to their end: {}", done);
+    cl.stop().await;
+}
+
+// [ceilings] on the CPython stand-ins: the python feature's
+#[cfg(feature = "python")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_embedder_s_ceilings_cap_a_function_and_its_calls_of_the_day() {
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    crate::cov_lock::install_py_stand_ins();
+    let Some(pg) = Pg::start("ceil") else { return };
+    let cl = node(&pg, "rppd_cfg9", free_port()).await;
+    let db = cl.db();
+    let schema = "rppd_cfg9";
+    cl.cfg.write().await.ceilings = crate::ceilings::Ceilings { max_parallel: 2, rate_per_sec: 50, burst: 5, calls_a_day: 1, ..Default::default() };
+    add_fn(&db, schema, 21, "def f():\n    print('ran')\n", "").await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update {}.rppd_function set fn_logging = true, max_parallel = 10, rate_per_sec = 0, burst = 40 where id = 21", schema)))
+        .execute(&db).await.unwrap();
+    cl.reload_fs(&None).await.expect("functions");
+    {
+        let fns = cl.fns.read().await;
+        let f = fns.get(&21).expect("loaded");
+        assert_eq!((f.max_parallel, f.rate_per_sec, f.burst), (2, 50, 5), "the function's settings under the ceilings");
+    }
+    let fns = cl.check_fn(&"public.t".to_string()).await;
+    let pks = vec![PkColumn { column_name: "id".into(), column_type: 0, pk_value: Some(PkValue::IntValue(1)) }];
+    // three calls: the first runs, the ones past the day's one fail without running
+    for _ in 0..3 {
+        if let Ok(crate::rd_rpc::ScheduleResult::Some(logs)) = cl.prepare(fns.clone(), &pks, DbAction::Insert, &None, "").await {
+            for l in logs {
+                cl.queueing(l, false).await;
+            }
+        }
+        cl.execute(None).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    let mut refused = 0i64;
+    for _ in 0..40 {
+        refused = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) from {}.rppd_function_log where error_msg like 'RPPD-E197%'", schema)))
+            .fetch_one(&db).await.unwrap();
+        if refused >= 1 { break; }
+        cl.execute(None).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(refused >= 1, "a call past the day's ceiling is refused, its row says why");
+    let ran: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select count(*) from {}.rppd_function_log where took_ms is not null and error_msg is null", schema)))
+        .fetch_one(&db).await.unwrap();
+    assert!(ran <= 1, "one call of the day at most: {}", ran);
     cl.stop().await;
 }

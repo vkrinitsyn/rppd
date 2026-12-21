@@ -87,7 +87,7 @@ async fn df_in_the_sandbox_gets_the_schedulers_rows() {
     let s = crate::monty_rt::Settings { worker, timeout: Duration::from_secs(10), memory_mb: 64, workers: 1, suspensions: 100, output_kb: 64, result_mb: 4 };
     let pool = crate::monty_rt::new_pool(&s).await.expect("workers");
     let ctx = crate::monty_rt::MontyContext::new(Arc::new(pool), s, crate::monty_svc::Services {
-        db: None, db_url: None, etcd: None, ch_url: None, df_url: Some(format!("df://127.0.0.1:{}", port)) });
+        db: None, db_url: None, etcd: None, ch_url: None, df_url: Some(format!("df://127.0.0.1:{}", port)), ..Default::default() });
     let fc = crate::rd_fn::RpFn { id: 70, code: "r = DF.sql('select * from t')\nprint(r.column_names)\nprint(r.result_rows)\n".into(),
         checksum: String::new(), schema_table: "public.t".into(), topic: String::new(), queue: true, cleanup_logs_min: 0,
         priority: 1, fn_logging: true, verbose_debug: false, secret_names: None, breaker_fails: 0, breaker_slow_ms: 0,

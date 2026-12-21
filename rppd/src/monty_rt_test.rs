@@ -260,7 +260,7 @@ async fn ch_in_the_sandbox_queries_commands_and_inserts() {
     let Some(ctx) = context(5000).await else { return };
     let (url, h) = fake_ch("HTTP/1.0 200 OK\r\n\r\n{\"meta\":[{\"name\":\"n\",\"type\":\"UInt64\"},{\"name\":\"s\",\"type\":\"String\"}],\"data\":[[1,\"a\"],[2,\"b\"]],\"rows\":2}").await;
     let ctx = MontyContext::new(ctx.pool.clone(), ctx.settings.clone(),
-        crate::monty_svc::Services { db: None, db_url: None, etcd: None, ch_url: Some(url), df_url: None });
+        crate::monty_svc::Services { db: None, db_url: None, etcd: None, ch_url: Some(url), df_url: None, ..Default::default() });
     let fc = row(52, "r = CH.query('select n, s from t')\nprint(r.column_names, r.result_rows)\n", None, true);
     let out = ctx.run(&fc, inputs(&RpFnLog::default(), &fc), &fc.code).await.expect("runs");
     assert_eq!(out.trim(), "('n', 's') [(1, 'a'), (2, 'b')]");
@@ -307,7 +307,7 @@ async fn a_calls_output_is_cut_at_its_cap() {
 async fn ch_insert_takes_only_plain_names() {
     let Some(ctx) = context(5000).await else { return };
     let ctx = MontyContext::new(ctx.pool.clone(), ctx.settings.clone(),
-        crate::monty_svc::Services { db: None, db_url: None, etcd: None, ch_url: Some("http://127.0.0.1:1".into()), df_url: None });
+        crate::monty_svc::Services { db: None, db_url: None, etcd: None, ch_url: Some("http://127.0.0.1:1".into()), df_url: None, ..Default::default() });
     let code = "for t in ['x SELECT 1 --', 'a.b.c', 'events`']:\n    try:\n        CH.insert(t, [(1,)])\n    except ValueError:\n        print('refused', t)\n";
     let fc = row(54, code, None, true);
     let out = ctx.run(&fc, inputs(&RpFnLog::default(), &fc), &fc.code).await.expect("runs");
@@ -319,4 +319,57 @@ async fn ch_insert_takes_only_plain_names() {
 fn a_decimal_parameter_is_a_number_or_refused() {
     assert_eq!(interp("select %s", MontyObject::tuple([MontyObject::decimal("-1.5e3")])).unwrap(), "select '-1.5e3'::numeric");
     assert!(interp("select %s", MontyObject::tuple([MontyObject::decimal("1\\")])).is_err());
+}
+
+// ── [ceilings] [jwt] the instance's prefixes and the JWT object ───────────────────────────────
+
+/// [ceilings] the embedder's ceilings under the environment's limits: the lower of the two
+#[test]
+fn settings_take_the_ceilings_under_the_environment_s() {
+    let s = Settings { worker: "monty".into(), timeout: Duration::from_millis(30_000), memory_mb: 256, workers: 4, suspensions: 10, output_kb: 1, result_mb: 1 };
+    let c = crate::ceilings::Ceilings { timeout_ms: 2_000, memory_mb: 64, ..Default::default() };
+    let capped = s.clone().capped(&c);
+    assert_eq!((capped.timeout, capped.memory_mb), (Duration::from_millis(2_000), 64));
+    let loose = crate::ceilings::Ceilings { timeout_ms: 60_000, memory_mb: 1024, ..Default::default() };
+    assert_eq!(s.clone().capped(&loose), s, "a ceiling above the environment's never raises it");
+    assert_eq!(s.clone().capped(&Default::default()), s, "none: as before");
+}
+
+/// [ceilings] ETCD outside the instance's prefixes is refused before any connection is made
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn etcd_outside_the_instance_s_prefixes_is_refused() {
+    let Some(ctx) = context(5000).await else { return };
+    let services = crate::monty_svc::Services { etcd: Some(("127.0.0.1".into(), "1".into())),
+        etcd_prefixes: Arc::new(vec!["/a/t/".into(), "/q/a_t/".into()]), ..Default::default() };
+    let ctx = MontyContext::new(ctx.pool.clone(), ctx.settings.clone(), services);
+    let code = "for k in ['/a/u/x', '/q/other/x', '/a/']:\n    try:\n        ETCD.get(k)\n    except PermissionError as e:\n        print('refused', k)\n";
+    let fc = row(54, code, None, true);
+    let out = ctx.run(&fc, inputs(&RpFnLog::default(), &fc), &fc.code).await.expect("runs");
+    assert_eq!(out.trim(), "refused /a/u/x\nrefused /q/other/x\nrefused /a/");
+}
+
+/// [jwt] JWT.verify in the sandbox: a token of the configured issuer gives its claims; a forged
+/// one raises PermissionError
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jwt_verify_in_the_sandbox() {
+    use base64::Engine as _;
+    use ed25519_dalek::Signer;
+    let Some(ctx) = context(5000).await else { return };
+    let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    let k = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let jwks = format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","kid":"k","x":"{}"}}]}}"#, b64(k.verifying_key().as_bytes()));
+    let claims = format!(r#"{{"iss":"https://id.test","sub":"u1","aud":"yt-mt","exp":{}}}"#, chrono::Utc::now().timestamp() + 600);
+    let signed = format!("{}.{}", b64(br#"{"alg":"EdDSA","kid":"k"}"#), b64(claims.as_bytes()));
+    let token = format!("{}.{}", signed, b64(&k.sign(signed.as_bytes()).to_bytes()));
+    let issuers = vec![crate::arg_config::JwtIssuer { issuer: "https://id.test".into(), audience: "yt-mt".into(), jwks }];
+    let ctx = MontyContext::new(ctx.pool.clone(), ctx.settings.clone(), crate::monty_svc::Services { jwt: Arc::new(issuers), ..Default::default() });
+    // forged: other claims under the same signature - it does not verify (PermissionError);
+    // malformed: a signature that is no base64url (its last symbol's spare bits set) - not a JWT (ValueError)
+    let forged = format!("{}.{}.{}", b64(br#"{"alg":"EdDSA","kid":"k"}"#), b64(claims.replace("\"u1\"", "\"u2\"").as_bytes()),
+        token.rsplit('.').next().unwrap_or_default());
+    let code = format!("print(JWT.verify('{token}')['sub'])\ntry:\n    JWT.verify('{forged}')\nexcept PermissionError:\n    print('forged')\n\
+        try:\n    JWT.verify('{token}x')\nexcept ValueError:\n    print('malformed')\n");
+    let fc = row(55, &code, None, true);
+    let out = ctx.run(&fc, inputs(&RpFnLog::default(), &fc), &fc.code).await.expect("runs");
+    assert_eq!(out.trim(), "u1\nforged\nmalformed");
 }

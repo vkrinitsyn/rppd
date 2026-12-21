@@ -128,6 +128,11 @@ impl RppdNodeCluster {
     /// A started call of the function ended: the limit adapts, waiting calls go
     pub(crate) async fn shaper_done(&self, f: &RpFnLog) {
         let fc = match self.fns.read().await.get(&f.fn_id) { Some(fc) => fc.clone(), None => return };
+        // [ceilings] refused by the day's calls: its slot back, the limit not adapted to it
+        if f.refused {
+            self.shaper_undo(&fc).await;
+            return;
+        }
         let cfg = fc.shaper_cfg();
         let now = Utc::now();
         let mut after = After::default();

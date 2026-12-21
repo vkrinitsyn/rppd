@@ -226,6 +226,9 @@ pub struct RpFnLog {
     pub(crate) granted: Option<Instant>,
     #[sqlx(skip)] /// [otel] the trace this event continues: its producer's, then the call's own
     pub(crate) traceparent: Option<String>,
+    #[sqlx(skip)] /// [ceilings] refused by the day's calls (RPPD-E197): it did not run - its breaker,
+    /// shaper and retries leave it alone
+    pub(crate) refused: bool,
 
     /// DbAction
     pub(crate) trig_type: i32,
@@ -253,6 +256,7 @@ impl Default for RpFnLog {
             parked: None,
             granted: None,
             traceparent: None,
+            refused: false,
             trig_type: 0,
             started_at: Utc::now(),
             output: None,

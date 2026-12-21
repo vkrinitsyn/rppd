@@ -1,1 +1,1 @@
-0.2.29 - dependencies raised: etcds 0.26.0
+0.3.0 - lib-embedded without python; ceilings per instance; sandbox ETCD prefixes, JWT.verify; a tenant's role and secrets

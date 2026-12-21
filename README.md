@@ -259,13 +259,22 @@ them. Either way the code reads its runtime from `os.environ['RPPD_RUNTIME']`.
 | Runtime | Cargo feature | What a function is handed |
 |---|---|---|
 | `CPython` | `python` (on by default) | `DB` (psycopg2), `ETCD` (etcd3), `CH` (clickhouse_connect), `DF` (ballista, `datafusion`), `SECRET` |
-| `RustSandbox` | `monty` (`monty-df` for `DF`) | the common part of the same: `DB`, `ETCD`, `CH`, `DF.sql()`, `SECRET` |
+| `RustSandbox` | `monty` (`monty-df` for `DF`) | the common part of the same: `DB`, `ETCD`, `CH`, `DF.sql()`, `SECRET`; `JWT.verify()` with the embedder's issuers |
 
 A row whose runtime this rppd is not built with is not loaded; its reason goes to
 `rppd_function.error` (RPPD-E175). The sandbox needs the `monty` worker binary (crates.io
 `monty-runtime` 1.7.0) at `RPPD_MONTY_WORKER`; its limits are `RPPD_MONTY_TIMEOUT_MS`,
 `RPPD_MONTY_MEMORY_MB`, `RPPD_MONTY_WORKERS`, `RPPD_MONTY_SUSPENSIONS`, `RPPD_MONTY_OUTPUT_KB` and
 `RPPD_MONTY_RESULT_MB`. Details, and what is still open: [monty.md](monty.md).
+
+`lib-embedded` (rppd as a library) brings no runtime of its own since 0.3.0: an embedder names
+`python`, `monty` or both. An embedder may also set, per instance (`RppdConfig`):
+- `ceilings` - what its functions may take at most: a sandbox call's time and memory, a
+  function's rate, burst and calls at once, the instance's calls a UTC day (RPPD-E197: the call
+  fails without running, not retried) - kept outside the database its functions are written in;
+- `etcd_prefixes` - the keys the sandbox's `ETCD` reaches (RPPD-E198);
+- `jwt_issuers` - the issuers whose tokens `JWT.verify(token[, audience])` takes (EdDSA, the
+  issuer's JWKS as the embedder fetched it; RPPD-E199 to E208).
 
 ## Test a function: `test(level)`
 

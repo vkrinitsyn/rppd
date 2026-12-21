@@ -65,9 +65,12 @@ pub(crate) fn defer_to(missing: &[&str], peers: &[(i32, Option<String>, bool)]) 
 
 /// [monty] Why `f` cannot run here - its runtime unknown, or not built into this rppd - as
 /// `rppd_function.error` says it; None: it can. Such a row is held back: not loaded (reload_fs).
-pub(crate) fn held_back(f: &RpFn) -> Option<String> {
+/// [tenant-fn] An instance entering its calls as a tenant's role (`RppdConfig::db_role`) runs the sandbox
+/// alone: CPython is the process's own, with its files, its network and its environment.
+pub(crate) fn held_back(f: &RpFn, db_role: &str) -> Option<String> {
     match Runtime::of(&f.runtime) {
         None => Some(tr!("engine.unknown", id = f.id, runtime = format!("{:?}", f.runtime), names = Runtime::NAMES)),
+        Some(rt) if !db_role.is_empty() && rt != Runtime::RustSandbox => Some(tr!("engine.tenant", id = f.id, runtime = rt.name())),
         Some(rt) if !rt.built() => Some(tr!("engine.none", id = f.id, runtime = rt.name())),
         Some(_) => None,
     }
@@ -138,7 +141,8 @@ impl Engine {
 impl RppdNodeCluster {
     /// A new context for `f`, in its runtime (rppd_function.runtime) - or why there is none
     pub(crate) async fn new_context(&self, f: &RpFn) -> Result<Engine, String> {
-        if let Some(why) = held_back(f) {
+        let role = self.cfg.read().await.db_role.clone();
+        if let Some(why) = held_back(f, &role) {
             return Err(why);
         }
         match Runtime::of(&f.runtime) {
@@ -147,18 +151,24 @@ impl RppdNodeCluster {
             #[cfg(feature = "monty")]
             Some(Runtime::RustSandbox) => {
                 // the node's workers, made once - at the first sandbox call, not at start
-                let settings = crate::monty_rt::Settings::from_env();
+                // [ceilings] the embedder's under the environment's: a call's time and memory
+                let ceilings = self.cfg.read().await.ceilings;
+                let settings = crate::monty_rt::Settings::from_env().capped(&ceilings);
                 let pool = self.monty.get_or_try_init(|| async {
                     crate::monty_rt::new_pool(&settings).await.map(std::sync::Arc::new)
                 }).await?;
                 // what a call is handed: the node's database, etcd and ClickHouse, as CPython's
                 let (host, port) = { let e = self.etcd.read().await; (e.host.clone(), e.port.clone()) };
-                let (ch_url, df_url, db_url) = { let c = self.cfg.read().await; (c.ch_url(), c.df_url(), c.db_url()) };
+                let (ch_url, df_url, db_url, etcd_prefixes, jwt, db_name, db_role) = { let c = self.cfg.read().await;
+                    (c.ch_url(), c.df_url(), c.db_url(), c.etcd_prefixes.clone(), c.jwt_issuers.clone(), c.db_tag.clone(), c.db_role.clone()) };
                 // DB: a pool of the sandbox's own, reset on release - never the node's
                 let db = self.monty_db.get_or_try_init(|| async {
-                    crate::monty_svc::sandbox_db(&db_url, settings.workers as u32)
+                    crate::monty_svc::sandbox_db_as(&db_url, settings.workers as u32, &db_role)
+                        .map(|p| crate::monty_svc::shared(&db_role, p))
                 }).await?.clone();
-                let services = crate::monty_svc::Services { db: Some(db), db_url: Some(db_url), etcd: Some((host, port)), ch_url, df_url };
+                crate::monty_svc::follow_role(&db, &db_url, &db_role)?;
+                let services = crate::monty_svc::Services { db: Some(db), db_url: Some(db_url), db_name, etcd: Some((host, port)), ch_url, df_url,
+                    etcd_prefixes: std::sync::Arc::new(etcd_prefixes), jwt: std::sync::Arc::new(jwt) };
                 Ok(Engine::Monty(crate::monty_rt::MontyContext::new(pool.clone(), settings, services)))
             }
             _ => Err(tr!("engine.none", id = f.id, runtime = f.runtime)),
@@ -212,13 +222,22 @@ mod tests {
     /// a row is held back when its runtime is unknown or not in this build, with the reason
     #[test]
     fn a_row_of_a_runtime_not_here_is_held_back_with_its_reason() {
-        let unknown = held_back(&row("Lua")).expect("an unknown runtime");
+        let unknown = held_back(&row("Lua"), "").expect("an unknown runtime");
         assert!(unknown.starts_with("RPPD-E176") && unknown.contains("Lua") && unknown.contains(Runtime::NAMES), "{}", unknown);
-        match held_back(&row("RustSandbox")) {
+        match held_back(&row("RustSandbox"), "") {
             Some(why) => assert!(!cfg!(feature = "monty") && why.starts_with("RPPD-E175") && why.contains("RustSandbox"), "{}", why),
             None => assert!(cfg!(feature = "monty"), "the sandbox runs where the monty feature is"),
         }
-        assert_eq!(held_back(&row("CPython")).is_none(), cfg!(feature = "python"), "CPython: with the python feature");
+        assert_eq!(held_back(&row("CPython"), "").is_none(), cfg!(feature = "python"), "CPython: with the python feature");
+    }
+
+    /// [tenant-fn] a tenant's instance runs the sandbox alone: CPython, even where it is built, is held back
+    #[test]
+    fn a_tenant_s_instance_holds_back_every_runtime_but_the_sandbox() {
+        let why = held_back(&row("CPython"), "a_t7q000000001").expect("CPython in a tenant's database");
+        assert!(why.starts_with("RPPD-E209") && why.contains("CPython"), "{}", why);
+        assert_eq!(held_back(&row("RustSandbox"), "a_t7q000000001"), held_back(&row("RustSandbox"), ""), "the sandbox as anywhere");
+        assert!(held_back(&row("Lua"), "a_t7q000000001").expect("unknown").starts_with("RPPD-E176"), "unknown first");
     }
 
 }

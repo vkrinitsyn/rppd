@@ -1237,9 +1237,9 @@ dependencies = [
 
 [[package]]
 name = "etcds"
-version = "0.26.0"
+version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "012dd986143d4f472dda896a8c0b30bb135f51c7ce24c188c465b490ca73ceed"
+checksum = "8794429f41794af99f6b27d868453fee401b11c00cf7916a6ab20a01da9c4969"
 dependencies = [
  "clap",
  "dns-lookup",
@@ -3262,17 +3262,19 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rppd"
-version = "0.2.29"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",
  "arrow-flight",
  "arrow-schema",
  "async-trait",
+ "base64 0.22.1",
  "bb8-postgres",
  "chrono",
  "cron-parser",
  "dns-lookup",
+ "ed25519-dalek",
  "etcd-client",
  "etcds",
  "jiff",
@@ -3790,9 +3792,9 @@ dependencies = [
 
 [[package]]
 name = "signon"
-version = "1.3.2"
+version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd56c94e6f119fc9bf0a49076d339c1f0486f7f591c6f69afbc9af79734f237a"
+checksum = "09b9737ee813e8c3706ea823dccfcd2470d01e429526bbe2f22953fa4357fc33"
 dependencies = [
  "anyhow",
  "argon2",

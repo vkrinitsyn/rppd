@@ -90,6 +90,29 @@ pub struct RppdConfig {
     /// [rppd-spare] Whether this instance takes queue messages. Off: it opens no etcd watcher,
     /// for a node whose writes would be refused - a message it took was lost
     pub consume: bool,
+    /// [ceilings] What this instance's functions may take at most (ceilings.rs): the embedder's,
+    /// outside the database the functions are written in. Default: none
+    pub ceilings: crate::ceilings::Ceilings,
+    /// [ceilings] The key prefixes the sandbox's `ETCD` reaches (`/a/<id>/`, `/q/<db>/`), a key
+    /// outside them refused (RPPD-E198); each ends with `/` (`/a/1` would reach `/a/10/` too).
+    /// Empty: every key, as before. CPython's etcd3 is not held
+    pub etcd_prefixes: Vec<String>,
+    /// [jwt] The issuers whose tokens the sandbox's `JWT.verify` takes (jwt.rs). Empty: no `JWT`
+    pub jwt_issuers: Vec<JwtIssuer>,
+    /// [tenant-fn] The role a sandbox call's SQL runs as - a tenant's database owner (YT global): each of the
+    /// sandbox's connections enters it with the YT extension's session lock (`yt_session_enter`), so a call
+    /// changes it by no means (SET ROLE, RESET ROLE refused; a function that changes it ends the connection), and
+    /// a connection is not reused after a call. Empty: the node's role, as before
+    pub db_role: String,
+}
+
+/// [jwt] An issuer of tokens: its `iss`, the audience its tokens are checked for when the call
+/// names none, its keys - a JWKS's JSON, as the embedder fetched it (Ed25519 keys are used)
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JwtIssuer {
+    pub issuer: String,
+    pub audience: String,
+    pub jwks: String,
 }
 
 impl Default for RppdConfig {
@@ -129,6 +152,10 @@ impl Default for RppdConfig {
             verbose: false,
             db_tag: String::new(),
             consume: true,
+            ceilings: Default::default(),
+            etcd_prefixes: vec![],
+            jwt_issuers: vec![],
+            db_role: String::new(),
         }
     }
 }
@@ -261,6 +288,10 @@ impl RppdConfig {
             verbose,
             db_tag: String::new(),
             consume: true,
+            ceilings: Default::default(),
+            etcd_prefixes: vec![],
+            jwt_issuers: vec![],
+            db_role: String::new(),
         })
     }
 
