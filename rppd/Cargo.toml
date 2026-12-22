@@ -55,7 +55,7 @@ etcds = {version = ">=0.27.1"}
 etcd-client = { version = "^0.21", optional = true}
 # [jwt] the sandbox's JWT.verify: Ed25519 signatures (EdDSA) and the token's base64url parts
 ed25519-dalek = { version = "3", default-features = false, features = ["fast"], optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio", "chrono"] }
 
