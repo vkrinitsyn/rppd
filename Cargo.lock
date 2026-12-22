@@ -3269,7 +3269,7 @@ dependencies = [
  "arrow-flight",
  "arrow-schema",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bb8-postgres",
  "chrono",
  "cron-parser",
