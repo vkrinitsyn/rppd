@@ -273,6 +273,9 @@ A row whose runtime this rppd is not built with is not loaded; its reason goes t
   function's rate, burst and calls at once, the instance's calls a UTC day (RPPD-E197: the call
   fails without running, not retried) - kept outside the database its functions are written in;
 - `etcd_prefixes` - the keys the sandbox's `ETCD` reaches (RPPD-E198);
+- `db_tag` - the database the instance is of: its queues are `/q/<tag>.<name>` in etcd. A function names them
+  `/q/<name>` as what fires it, and `/my_queues/<name>` as a key of the sandbox's `ETCD`
+  (`ETCD.put('/my_queues/orders/p/1', 'text')`);
 - `jwt_issuers` - the issuers whose tokens `JWT.verify(token[, audience])` takes (EdDSA, the
   issuer's JWKS as the embedder fetched it; RPPD-E199 to E208).
 

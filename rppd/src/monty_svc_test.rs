@@ -16,6 +16,21 @@ fn a_key_reaches_only_inside_the_instance_s_prefixes() {
     assert!(!reaches(&["".to_string()], b"/x"), "an empty prefix reaches nothing");
 }
 
+/// [my-queues] the alias is the database's own queues and nothing else, and the prefixes hold the key it stands for
+#[test]
+fn my_queues_are_the_database_s_own() {
+    let q = |db: &str, k: &str| String::from_utf8(own_queue(db, k.as_bytes().to_vec())).unwrap();
+    assert_eq!(q("a_t", "/my_queues/orders/p/1"), "/q/a_t.orders/p/1");
+    assert_eq!(q("a_t", "/my_queues/"), "/q/a_t.", "a prefix: every queue of its own");
+    assert_eq!(q("", "/my_queues/orders/p/1"), "/q/orders/p/1", "no tag: the queue as it is named");
+    for k in ["/q/a_u.orders/p/1", "/my_queues", "my_queues/orders", "/a/t/my_queues/x", ""] {
+        assert_eq!(q("a_t", k), k, "as given");
+    }
+    let p = vec!["/a/t/".to_string(), "/q/a_t.".to_string()];
+    assert!(reaches(&p, q("a_t", "/my_queues/orders/p/1").as_bytes()));
+    assert!(!reaches(&p, q("a_u", "/my_queues/orders/p/1").as_bytes()));
+}
+
 /// [jwt] JWT is handed to a call only when issuers are configured
 #[test]
 fn jwt_is_an_object_only_with_issuers() {

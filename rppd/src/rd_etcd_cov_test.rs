@@ -106,3 +106,20 @@ async fn a_node_that_does_not_consume_watches_nothing() {
     assert!(cl.watchers.read().await.is_empty());
     cl.stop().await;
 }
+
+/// [etcd] A queue whose last function is gone is no longer watched; one that has a function still is
+#[tokio::test]
+async fn a_queue_without_a_function_is_not_watched() {
+    let _etcd = crate::cov_lock::ETCD_LOCK.lock().await;
+    let Some(pg) = Pg::start("unused") else { return };
+    let cl = node(&pg).await;
+    for (id, q) in [(4, "/q/cov.gone"), (5, "/q/cov.kept"), (6, "/q/cov.kept")] {
+        let f = queue_fn(id, q).watch_init(&cl).await;
+        cl.fns.write().await.insert(id, f);
+    }
+    assert_eq!(cl.watchers.read().await.len(), 2);
+    cl.fns.write().await.retain(|id, _| *id == 6);
+    cl.unwatch_unused().await;
+    assert_eq!(cl.watchers.read().await.keys().cloned().collect::<Vec<_>>(), ["/q/cov.kept"]);
+    cl.stop().await;
+}

@@ -1,1 +1,1 @@
-0.3.1 - dependencies raised: etcds 0.27.1, schema_guard_tokio 2.6.4, signon 1.5.1, etcds 0.27.2
+0.3.2 - a database's queue is /q/<database>.<name>: with a slash its messages reached no function

@@ -219,6 +219,25 @@ impl RppdNodeCluster {
         }
     }
 
+    /// The watches of the queues no function is on any more, ended: a message put there waits for a function
+    /// instead of being taken for nobody, and the queue has one consumer less.
+    pub(crate) async fn unwatch_unused(&self) {
+        // held to the end: a function that comes to such a queue meanwhile opens its watch after this one ended
+        let fns = self.fns.read().await;
+        let gone: Vec<_> = {
+            let mut ws = self.watchers.write().await;
+            let unused: Vec<_> = ws.keys().filter(|q| !fns.values().any(|f| &f.schema_table == *q)).cloned().collect();
+            unused.into_iter().filter_map(|q| ws.remove(&q).map(|w| (q, w))).collect()
+        };
+        for (q, w) in gone {
+            #[allow(unused_mut)]
+            let mut w = w;
+            if let Err(e) = w.cancel().await {
+                slog::warn!(self.log, "{}{}", LP, tr!("etcd.unwatch", queue = q, err = e));
+            }
+        }
+    }
+
     /// Whether this node currently executes functions.
     pub fn is_master(&self) -> bool {
         self.master.load(Ordering::Relaxed)

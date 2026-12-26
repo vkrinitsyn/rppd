@@ -1,7 +1,7 @@
 
 [package]
 name = "rppd"
-version = "0.3.1"
+version = "0.3.2"
 authors = ["Vladimir Krinitsyn <v.krinitsyn@gmail.com>"]
 edition = "2024"
 description = "RPPD - Rust Python Postgres"
@@ -51,7 +51,7 @@ arrow-cast = { version = "60.2", optional = true }
 # ^0.22.1: etcd's sibling checkout went to 0.22.1 (owner, 2026-10-29); since 0.21.4 the queue
 # registry by stream, and the ETCD-E052 cancel `consume` watches again after
 # >=0.26, <0.28: as ytserv asks (its feature `tenants` takes 0.27's identity hook); one etcds in its graph
-etcds = {version = ">=0.27.2"}
+etcds = {version = ">=0.27.3"}
 etcd-client = { version = "^0.21", optional = true}
 # [jwt] the sandbox's JWT.verify: Ed25519 signatures (EdDSA) and the token's base64url parts
 ed25519-dalek = { version = "3", default-features = false, features = ["fast"], optional = true }

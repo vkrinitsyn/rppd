@@ -15,6 +15,7 @@
 //! - ETCD: the node's etcd (as etcd3's client(host, port)): `get(key)` -> (value, None),
 //!   `get_prefix(prefix)` -> [(value, None)], `put(key, value, lease=None)`, `delete(key)` -> bool,
 //!   `delete_prefix(prefix)` -> count, `lease(ttl)` -> a lease with `id`, `refresh()`, `revoke()`.
+//!   A key `/my_queues/<name>/...` is the queue `/q/<name>` of the function's own database.
 //! - CH: the node's ClickHouse over HTTP (ch_url, http:// only): `command(sql)` -> its text (an
 //!   int when it is one), `query(sql)` -> `result_rows`, `column_names`, `insert(table, rows,
 //!   column_names=None)` -> rows written.
@@ -52,6 +53,16 @@ pub(crate) struct Services {
 /// [ceilings] `key` inside one of `prefixes`; none: every key
 pub(crate) fn reaches(prefixes: &[String], key: &[u8]) -> bool {
     prefixes.is_empty() || prefixes.iter().any(|p| !p.is_empty() && key.starts_with(p.as_bytes()))
+}
+
+/// [my-queues] `/my_queues/<name>...` names a queue of the function's own database: `/q/<db>.<name>...` in etcd,
+/// `/q/<name>...` in an instance without a tag. Any other key as given
+pub(crate) fn own_queue(db: &str, key: Vec<u8>) -> Vec<u8> {
+    match key.strip_prefix(b"/my_queues/") {
+        Some(rest) if db.is_empty() => [b"/q/", rest].concat(),
+        Some(rest) => [b"/q/", db.as_bytes(), b".", rest].concat(),
+        None => key,
+    }
 }
 
 fn uuid() -> MontyUuid {
@@ -369,7 +380,8 @@ impl Calls {
         // [ceilings] a key - or a prefix, for get_prefix and delete_prefix - inside the prefixes
         // this instance reaches: a prefix inside one holds only keys inside it
         let prefixes = self.s.etcd_prefixes.clone();
-        let key = |i: usize, kw: &str| value(i, kw).and_then(|k| if reaches(&prefixes, &k) { Ok(k) } else {
+        let db = self.s.db_name.clone();
+        let key = |i: usize, kw: &str| value(i, kw).map(|k| own_queue(&db, k)).and_then(|k| if reaches(&prefixes, &k) { Ok(k) } else {
             Err(err(ExcType::PermissionError, tr!("monty.etcd_prefix", key = String::from_utf8_lossy(&k), prefixes = prefixes.join(", "))))
         });
         let e = |x: etcd_client::Error| err(ExcType::RuntimeError, x.to_string());

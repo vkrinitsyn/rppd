@@ -526,6 +526,7 @@ impl RppdNodeCluster {
         // [own-tables] one row's load keeps the other functions
         if reloads_all(x) {
             self.fns.write().await.retain(|k, _v| loaded.contains(&RpFnId { id: *k, ..RpFnId::default() }));
+            self.unwatch_unused().await;
         }
         info!(self.log, "{}{}", LP, tr!("cfg.loaded", fns = self.fns.read().await.len(), tables = self.fn_tt.read().await.len(), topics = self.fn_id.read().await.len()));
         trace!(self.log, "{}{}", LP, tr!("cfg.loaded_all", fns = format!("{:?}", self.fns.read().await), tables = format!("{:?}", self.fn_tt.read().await), topics = format!("{:?}", self.fn_id.read().await)));

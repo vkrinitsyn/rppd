@@ -83,7 +83,7 @@ pub struct RppdConfig {
     pub verbose: bool,
     /// [db-tag] The database this instance serves, when it is not an embedder's
     /// default one (yt-pgxt combined-config.md D11: one rppd per database): its
-    /// queues are `/q/<db_tag>/<name>` for the `/q/<name>` its functions name, and
+    /// queues are `/q/<db_tag>.<name>` for the `/q/<name>` its functions name, and
     /// its calls to its peers carry it (`rppd-db`), for the instance of that
     /// database there. Empty: queues as named, calls untagged.
     pub db_tag: String,
@@ -93,7 +93,7 @@ pub struct RppdConfig {
     /// [ceilings] What this instance's functions may take at most (ceilings.rs): the embedder's,
     /// outside the database the functions are written in. Default: none
     pub ceilings: crate::ceilings::Ceilings,
-    /// [ceilings] The key prefixes the sandbox's `ETCD` reaches (`/a/<id>/`, `/q/<db>/`), a key
+    /// [ceilings] The key prefixes the sandbox's `ETCD` reaches (`/a/<id>/`, `/q/<db>.`), a key
     /// outside them refused (RPPD-E198); each ends with `/` (`/a/1` would reach `/a/10/` too).
     /// Empty: every key, as before. CPython's etcd3 is not held
     pub etcd_prefixes: Vec<String>,
@@ -398,15 +398,16 @@ impl RppdConfig {
     }
 
     /// [db-tag] A queue key in this instance's namespace: `/q/<name>...` (or
-    /// `/queue/`) becomes `/q/<db_tag>/<name>...`; anything else, or an untagged
-    /// instance, as given.
+    /// `/queue/`) becomes `/q/<db_tag>.<name>...`; anything else, or an untagged
+    /// instance, as given. A dot, not a slash: etcds takes one segment after `/q/`
+    /// as the queue's name, so `/q/<db_tag>/<name>` was no queue any consumer had.
     pub fn qkey(&self, key: &str) -> String {
         if self.db_tag.is_empty() {
             return key.to_string();
         }
         for root in ["/q/", "/queue/"] {
             if let Some(rest) = key.strip_prefix(root) {
-                return format!("{}{}/{}", root, self.db_tag, rest);
+                return format!("{}{}.{}", root, self.db_tag, rest);
             }
         }
         key.to_string()
@@ -418,7 +419,7 @@ impl RppdConfig {
             return key.to_string();
         }
         for root in ["/q/", "/queue/"] {
-            if let Some(rest) = key.strip_prefix(root).and_then(|r| r.strip_prefix(&self.db_tag)).and_then(|r| r.strip_prefix('/')) {
+            if let Some(rest) = key.strip_prefix(root).and_then(|r| r.strip_prefix(&self.db_tag)).and_then(|r| r.strip_prefix('.')) {
                 return format!("{}{}", root, rest);
             }
         }
@@ -462,17 +463,19 @@ mod tests {
 
     use super::*;
 
-    /// [db-tag] a tagged instance's queues are its database's: `/q/<db>/...` on the
+    /// [db-tag] a tagged instance's queues are its database's: `/q/<db>.<name>` on the
     /// wire, `/q/...` as its functions name them; an untagged one's as named
     #[test]
     fn a_tagged_instance_keeps_its_queues_apart() {
         let mut c = RppdConfig { db_tag: "appdb".into(), ..Default::default() };
-        assert_eq!(c.qkey("/q/orders/producer/1"), "/q/appdb/orders/producer/1");
-        assert_eq!(c.qkey("/queue/x"), "/queue/appdb/x");
+        assert_eq!(c.qkey("/q/orders/producer/1"), "/q/appdb.orders/producer/1");
+        assert_eq!(c.qkey("/queue/x"), "/queue/appdb.x");
         assert_eq!(c.qkey("public.t"), "public.t", "a table is no queue");
-        assert_eq!(c.unqkey("/q/appdb/orders/producer/1"), "/q/orders/producer/1");
-        assert_eq!(c.unqkey("/q/other/orders"), "/q/other/orders", "another database's");
-        assert_eq!(c.unqkey("/q/appdbx/orders"), "/q/appdbx/orders", "a name that starts like the tag is no tag");
+        assert_eq!(c.unqkey("/q/appdb.orders/producer/1"), "/q/orders/producer/1");
+        assert_eq!(c.unqkey("/q/other.orders"), "/q/other.orders", "another database's");
+        assert_eq!(c.unqkey("/q/appdbx.orders"), "/q/appdbx.orders", "a name that starts like the tag is no tag");
+        // one segment after /q/: what etcds takes as the queue's name
+        assert_eq!(c.qkey("/q/orders/producer/1").split('/').nth(2), Some("appdb.orders"));
         c.db_tag = String::new();
         assert_eq!(c.qkey("/q/orders"), "/q/orders");
         assert_eq!(c.unqkey("/q/orders"), "/q/orders");
