@@ -1237,9 +1237,9 @@ dependencies = [
 
 [[package]]
 name = "etcds"
-version = "0.27.3"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06d50dbb1ee36d33b23f73b2bad246cf8403325e5aeaeaea6e958830f613134a"
+checksum = "98dca9c655a91e481c1ade27bb49e77daa25b934251db30deb766c3534f191fa"
 dependencies = [
  "clap",
  "dns-lookup",
@@ -1247,6 +1247,7 @@ dependencies = [
  "opentelemetry_sdk",
  "prost",
  "rust-i18n",
+ "rustls",
  "serde",
  "serde-saphyr 3.1.0",
  "serde_json",
@@ -3262,7 +3263,7 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rppd"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "arrow-array",
  "arrow-cast",

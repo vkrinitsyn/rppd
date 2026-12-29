@@ -1,1 +1,1 @@
-0.3.2 - a database's queue is /q/<database>.<name>: with a slash its messages reached no function
+0.3.3 - dependencies raised: signon 1.5.2, etcds 0.27.3, etcds 0.28.0
