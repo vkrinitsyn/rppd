@@ -94,6 +94,19 @@ async fn node(pg: &Pg, schema: &str, port: u16) -> RppdNodeCluster {
     cl
 }
 
+/// [test] Right after a tick of the node's monitor (rd_monitor, every 5 s): the flag given up
+/// is set back from the database's word, so the next tick is about 5 s away. A role switch
+/// asserted just after it is not raced by a tick that sets the flag between two calls
+/// (deps of 2026-12-31: "already not").
+async fn after_a_monitor_tick(cl: &RppdNodeCluster) {
+    cl.set_master(false).await;
+    for _ in 0..400 {
+        if cl.is_master() { return; }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the monitor did not set the database's master back within 10 s");
+}
+
 #[test]
 fn the_schema_definition_takes_the_schema_name() {
     let s = get_schema_def("my_schema");
@@ -140,6 +153,7 @@ async fn a_node_serves_switches_its_roles_and_stops() {
     // the role switches: a change is reported once, and the master flag follows
     // a lone node registered as master at start
     assert!(cl.is_master());
+    after_a_monitor_tick(&cl).await;
     assert!(!cl.set_master(true).await, "already master");
     assert!(cl.set_master(false).await, "gave it up");
     assert!(!cl.set_master(false).await, "already not");
@@ -190,6 +204,7 @@ async fn a_node_serves_switches_its_roles_and_stops() {
 
 
     // stop: nothing runs, the master flag goes
+    after_a_monitor_tick(&cl).await;
     cl.set_master(true).await;
     cl.stop().await;
     assert!(!cl.is_master());
